@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test src/modules/auth/auth.test.ts src/modules/prospects/prospects.test.ts src/modules/discovery/discovery.test.ts src/modules/outreach/outreach.test.ts",
+    "test": "node --import tsx --test src/modules/auth/auth.test.ts src/modules/prospects/prospects.test.ts src/modules/discovery/discovery.test.ts src/modules/outreach/outreach.test.ts src/modules/marketing/marketing.test.ts",
     "start": "node dist/index.js"
   },
   "dependencies": {

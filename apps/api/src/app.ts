@@ -7,8 +7,9 @@ import { createOpenRouterAssessor, createSerperSearch, createTavilySearch, Disco
 import { createOutreach, type OutreachOptions } from './modules/outreach/outreach.js';
 import { createOpenRouterDrafter } from './modules/outreach/provider.js';
 import { FreeAiError } from './modules/ai/openrouter.js';
+import { createMarketing, type MarketingOptions } from './modules/marketing/marketing.js';
 
-export function createApp(options: DiscoveryOptions & OutreachOptions & { tavilyApiKey?: string; serperApiKey?: string; searchEngine?: 'serper'|'tavily'; openRouterApiKey?: string; openRouterModel?: string }) {
+export function createApp(options: DiscoveryOptions & OutreachOptions & Pick<MarketingOptions, 'marketing'> & { tavilyApiKey?: string; serperApiKey?: string; searchEngine?: 'serper'|'tavily'; openRouterApiKey?: string; openRouterModel?: string }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
@@ -34,6 +35,7 @@ export function createApp(options: DiscoveryOptions & OutreachOptions & { tavily
     assessor: options.assessor ?? createOpenRouterAssessor(options.openRouterApiKey, options.openRouterModel),
   }));
   app.use('/api/outreach', createOutreach({ ...options, drafter: options.drafter ?? createOpenRouterDrafter(options.openRouterApiKey) }));
+  app.use('/api/marketing', createMarketing(options));
   app.get('/api/dashboard', requireAccount, (_request, response) => {
     response.json({ username: 'ehudaiuser', message: 'Your workspace is ready.' });
   });

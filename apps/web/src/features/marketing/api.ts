@@ -1,0 +1,116 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export const platforms = [
+  { value: 'youtube', label: 'YouTube' }, { value: 'tiktok', label: 'TikTok' },
+  { value: 'instagram', label: 'Instagram' }, { value: 'linkedin', label: 'LinkedIn' },
+  { value: 'telegram', label: 'Telegram' },
+] as const;
+export type Platform = typeof platforms[number]['value'];
+export type Channel = 'all' | Platform;
+export const audiences = ['International', 'Ethiopia', 'Enterprise warm', 'Enterprise cold'] as const;
+export type Audience = typeof audiences[number];
+export type PostStatus = 'planned' | 'posted';
+export type EmailStatus = 'idea' | 'planned' | 'sent';
+
+export type Measure = { key: 'followers' | 'posts' | 'emails' | 'signup_tags' | 'signups_channel'; label: string; score: number | null; detail: string };
+export type SignupsReport = {
+  status: 'connected' | 'demo' | 'not_connected'; message: string;
+  total: number | null; paying: number | null; ethiopia: number | null; international: number | null;
+  daily: { date: string; count: number }[];
+  sources: { name: string; where: string; platform: Platform | 'email' | 'none'; count: number }[];
+};
+export type Overview = {
+  asOf: string; channel: Channel;
+  channels: { platform: Platform; name: string; baseline: number; target: number; current: number; gained: number;
+    progress: number; lastCountedOn: string | null; checkpointShare: number }[];
+  totals: { baseline: number; target: number; current: number; gained: number };
+  health: {
+    score: number | null; status: 'on_track' | 'watch' | 'behind' | null; measures: Measure[];
+    weakest: { platform: Platform; name: string; score: number } | null;
+    checkpoint: { date: string; gain: number; elapsed: number };
+  };
+  signups: SignupsReport;
+};
+export type Post = {
+  id: string; date: string; platform: Platform; piece: string; status: PostStatus;
+  views: number | null; likes: number | null; comments: number | null; trackedLink: string; version: number;
+};
+export type PostFields = Omit<Post, 'id' | 'version'>;
+export type Email = {
+  id: string; sendDate: string | null; audience: Audience; subject: string; body: string; status: EmailStatus;
+  sent: number | null; opens: number | null; clicks: number | null; signups: number | null; unsubscribes: number | null;
+  trackedLink: string; version: number;
+};
+export type EmailFields = Omit<Email, 'id' | 'version'>;
+export type FollowerCount = { id: string; platform: Platform; countedOn: string; followers: number };
+
+export class MarketingError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+
+export async function marketingRequest<T>(path: string, options: {
+  method?: 'GET' | 'POST' | 'PUT'; body?: object; csrfToken?: string; signal?: AbortSignal;
+} = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/marketing${path}`, {
+      method: options.method || 'GET', credentials: 'same-origin',
+      headers: options.body ? { 'Content-Type': 'application/json', 'X-CSRF-Token': options.csrfToken || '' } : undefined,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+    });
+  } catch (cause) {
+    if (options.signal?.aborted) throw cause;
+    throw new MarketingError('Could not connect. Check your connection and try again.', 0);
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new MarketingError(data?.error || 'Could not complete the request. Try again.', response.status);
+  return data as T;
+}
+
+// Loads one resource and reloads it on demand. Changing the path aborts the previous request.
+export function useMarketingResource<T>(path: string, onSessionExpired: () => void) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
+  const expired = useRef(onSessionExpired);
+  useEffect(() => { expired.current = onSessionExpired; }, [onSessionExpired]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setBusy(true); setError('');
+    marketingRequest<T>(path, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setData(result); })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        if (cause instanceof MarketingError && cause.status === 401) expired.current();
+        setError(cause instanceof Error ? cause.message : 'Could not load this page. Try again.');
+      })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    return () => controller.abort();
+  }, [path, reloadKey]);
+
+  const reload = useCallback(() => setReloadKey((value) => value + 1), []);
+  return { data, error, busy, reload };
+}
+
+export function formatDay(value: string) {
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+    .format(new Date(`${value}T00:00:00Z`));
+}
+export function formatNumber(value: number) { return value.toLocaleString('en-US'); }
+export function platformLabel(value: string) { return platforms.find((item) => item.value === value)?.label ?? value; }
+export function addDays(value: string, days: number) {
+  const date = new Date(`${value}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+export function optionalWholeNumber(value: string): number | null | 'invalid' {
+  if (value.trim() === '') return null;
+  return /^\d+$/.test(value.trim()) ? Number(value.trim()) : 'invalid';
+}
+export function safeHttpUrl(value: string) {
+  try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; }
+  catch { return null; }
+}

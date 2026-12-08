@@ -143,3 +143,18 @@ Research and draft updates carry separate versions so another browser tab cannot
 - `POST /api/outreach/:id/generate`: optionally generate/cache a source-grounded draft with the current prospect version.
 
 All routes require login. Writes also require the configured Origin and session CSRF token. Tests use temporary PostgreSQL schemas and injected AI responses to verify auth, persistence, calendar dates, concurrent edits, idempotency, caching, quotas, failure isolation, provenance, and grounding without external model calls.
+
+## Marketing workspace
+
+Radar opens on **Overview**. The navigation has Overview, Social, Sign-ups, Email planner, Prospects and Discovery (`/?view=overview|social|signups|email|prospects|discovery`). Older `/?prospect=…` links still open Prospects.
+
+- **Overview**: total subscribers, Campaign health with a channel picker, followers against target, posts in the next 7 days, and upcoming emails.
+- **Social**: planned and published posts (add, edit, results, tracked link) and weekly follower counts. Saving a count again for the same day replaces it.
+- **Sign-ups**: per-day numbers, an at-a-glance row and sign-ups by source, once connected.
+- **Email planner**: sends, drafts and results. Radar does not send email; copy the draft into your email tool.
+
+The database seeds the 26 November 2026 follower baselines and targets, the 11 planned December posts and the four planned emails. Seeding never duplicates or overwrites rows.
+
+Sign-up numbers come from one swappable provider (`apps/api/src/modules/marketing/signups.ts`). `MARKETING_SIGNUPS=off` (the default) shows "Not connected yet". `MARKETING_SIGNUPS=demo` shows invented numbers for prototypes, labelled "Demo data" everywhere they appear. Never use demo in production.
+
+Campaign health is a proposal for the team to agree. Its baseline date, checkpoint date and gain, cut-offs, and minimum number of measures are named constants in `apps/api/src/modules/marketing/health.ts`. A score needs at least two measures with data. Missing follower counts are never scored as "behind".

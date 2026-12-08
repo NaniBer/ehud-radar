@@ -1,0 +1,287 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import dotenv from 'dotenv';
+import pg from 'pg';
+import { createApp } from '../../app.js';
+import { migrateDatabase } from '../../db/database.js';
+import { checkpointShares, CHECKPOINT_GAIN, computeHealth, elapsedFraction, type ChannelTarget } from './health.js';
+import { createDemoSignups, createNotConnectedSignups, type SignupsProvider } from './signups.js';
+import { todayInAddisAbaba } from './marketing.js';
+
+const environment = dotenv.parse(readFileSync(new URL('../../../../../.env', import.meta.url)));
+const connectionString = process.env.TEST_DATABASE_URL || environment.DATABASE_URL;
+const origin = 'http://127.0.0.1:5174';
+const today = '2026-12-08';
+
+async function fixture(options: { today?: string; signups?: SignupsProvider } = {}) {
+  const schema = `marketing_test_${randomBytes(8).toString('hex')}`;
+  const admin = new pg.Pool({ connectionString });
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  const pool = new pg.Pool({ connectionString, options: `-c search_path=${schema}` });
+  await migrateDatabase(pool);
+  const setupToken = randomBytes(32).toString('hex');
+  const application = createApp({
+    pool, schemaName: schema, origin, secret: randomBytes(32).toString('hex'), setupToken,
+    marketing: { today: () => options.today ?? today, signups: options.signups ?? createNotConnectedSignups() },
+  });
+  const server = application.app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No test server address');
+  const base = `http://127.0.0.1:${address.port}/api`;
+  let cookie = '';
+  let csrf = '';
+
+  async function call(path: string, method = 'GET', body?: unknown, overrides: { origin?: string; csrf?: string; cookie?: string } = {}) {
+    const headers: Record<string, string> = { origin: overrides.origin ?? origin };
+    if (overrides.cookie ?? cookie) headers.cookie = overrides.cookie ?? cookie;
+    if (body !== undefined) { headers['content-type'] = 'application/json'; headers['x-csrf-token'] = overrides.csrf ?? csrf; }
+    const result = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const setCookie = result.headers.get('set-cookie');
+    if (setCookie) cookie = setCookie.split(';')[0];
+    const data = await result.json();
+    if (data?.csrfToken) csrf = data.csrfToken;
+    return { status: result.status, data };
+  }
+  return {
+    pool, call,
+    async signIn() {
+      await call('/auth/state');
+      assert.equal((await call('/auth/setup', 'POST', { setupToken, password: 'test-only-password-42' })).status, 201);
+    },
+    async close() {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      application.store.close();
+      await pool.end();
+      await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await admin.end();
+    },
+  };
+}
+
+const postBody = (overrides: Record<string, unknown> = {}) => ({
+  date: '2026-12-20', platform: 'tiktok', piece: 'Studio day', status: 'planned',
+  views: null, likes: null, comments: null, trackedLink: '', ...overrides,
+});
+const emailBody = (overrides: Record<string, unknown> = {}) => ({
+  sendDate: '2027-02-02', audience: 'International', subject: 'February news', body: 'Hello',
+  status: 'idea', sent: null, opens: null, clicks: null, signups: null, unsubscribes: null, trackedLink: '', ...overrides,
+});
+
+test('all marketing routes require sign-in and writes require origin and CSRF', async () => {
+  const app = await fixture();
+  try {
+    for (const path of ['/marketing/overview', '/marketing/signups', '/marketing/followers', '/marketing/posts', '/marketing/emails']) {
+      assert.equal((await app.call(path)).status, 401, path);
+    }
+    assert.equal((await app.call('/marketing/posts', 'POST', postBody())).status, 401);
+    assert.equal((await app.call('/marketing/followers', 'PUT', { platform: 'youtube', countedOn: today, followers: 1 })).status, 401);
+    await app.signIn();
+    for (const [path, method, body] of [
+      ['/marketing/followers', 'PUT', { platform: 'youtube', countedOn: today, followers: 1 }],
+      ['/marketing/posts', 'POST', postBody()],
+      ['/marketing/emails', 'POST', emailBody()],
+    ] as const) {
+      assert.equal((await app.call(path, method, body, { origin: 'https://attacker.example' })).status, 403, path);
+      assert.equal((await app.call(path, method, body, { csrf: '' })).status, 403, path);
+    }
+    assert.equal((await app.pool.query('SELECT COUNT(*) FROM marketing_posts')).rows[0].count, '11');
+  } finally { await app.close(); }
+});
+
+test('seeds exist once, and migrating again does not duplicate or overwrite them', async () => {
+  const app = await fixture();
+  try {
+    const counts = async () => (await app.pool.query(`SELECT
+      (SELECT COUNT(*) FROM marketing_targets)::int AS targets,
+      (SELECT COUNT(*) FROM marketing_follower_counts)::int AS counts,
+      (SELECT COUNT(*) FROM marketing_posts)::int AS posts,
+      (SELECT COUNT(*) FROM marketing_emails)::int AS emails`)).rows[0];
+    assert.deepEqual(await counts(), { targets: 5, counts: 5, posts: 11, emails: 4 });
+    await migrateDatabase(app.pool);
+    assert.deepEqual(await counts(), { targets: 5, counts: 5, posts: 11, emails: 4 });
+    const telegram = (await app.pool.query("SELECT baseline, target FROM marketing_targets WHERE platform = 'telegram'")).rows[0];
+    assert.deepEqual(telegram, { baseline: 93, target: 1500 });
+    const undated = (await app.pool.query("SELECT send_date, status FROM marketing_emails WHERE subject = 'Introduction with the Enterprise one-pager'")).rows[0];
+    assert.deepEqual(undated, { send_date: null, status: 'idea' });
+  } finally { await app.close(); }
+});
+
+test('follower counts upsert per platform and day and reject bad input', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const first = await app.call('/marketing/followers', 'PUT', { platform: 'youtube', countedOn: '2026-12-01', followers: 18300 });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.count.countedOn, '2026-12-01');
+    const again = await app.call('/marketing/followers', 'PUT', { platform: 'youtube', countedOn: '2026-12-01', followers: 18350 });
+    assert.equal(again.data.count.followers, 18350);
+    assert.equal((await app.pool.query("SELECT COUNT(*) FROM marketing_follower_counts WHERE platform = 'youtube' AND counted_on = '2026-12-01'")).rows[0].count, '1');
+    const listed = await app.call('/marketing/followers');
+    assert.equal(listed.data.counts[0].countedOn, '2026-12-01');
+    for (const body of [
+      { platform: 'facebook', countedOn: today, followers: 1 },
+      { platform: 'youtube', countedOn: today, followers: -1 },
+      { platform: 'youtube', countedOn: '2026-02-30', followers: 1 },
+      { platform: 'youtube', countedOn: 'yesterday', followers: 1 },
+      { platform: 'youtube', countedOn: today, followers: 1, extra: true },
+    ]) assert.equal((await app.call('/marketing/followers', 'PUT', body)).status, 400, JSON.stringify(body));
+  } finally { await app.close(); }
+});
+
+test('posts create, edit, and reject duplicates, stale versions, bad IDs, missing rows, and unsafe links', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const created = await app.call('/marketing/posts', 'POST', postBody());
+    assert.equal(created.status, 201);
+    assert.equal(created.data.post.version, 1);
+    assert.equal(created.data.post.date, '2026-12-20');
+    assert.equal((await app.call('/marketing/posts', 'POST', postBody())).status, 409);
+    const id = created.data.post.id;
+    const edited = await app.call(`/marketing/posts/${id}`, 'PUT', postBody({ status: 'posted', views: 120, likes: 4, comments: 1, version: 1 }));
+    assert.equal(edited.status, 200);
+    assert.equal(edited.data.post.version, 2);
+    assert.equal(edited.data.post.views, 120);
+    assert.equal((await app.call(`/marketing/posts/${id}`, 'PUT', postBody({ version: 1 }))).status, 409);
+    assert.equal((await app.call('/marketing/posts/not-a-uuid', 'PUT', postBody({ version: 1 }))).status, 400);
+    assert.equal((await app.call(`/marketing/posts/${randomUUID()}`, 'PUT', postBody({ version: 1 }))).status, 404);
+    const seed = (await app.call('/marketing/posts')).data.posts.find((row: { piece: string; platform: string; date: string }) =>
+      row.piece === 'Best-of reel' && row.platform === 'telegram');
+    assert.equal((await app.call(`/marketing/posts/${id}`, 'PUT', { ...postBody({ version: 2 }), date: seed.date, platform: 'telegram', piece: 'Best-of reel' })).status, 409);
+    for (const link of ['javascript:alert(1)', 'https://user:secret@example.com/x', 'ftp://example.com/file']) {
+      assert.equal((await app.call('/marketing/posts', 'POST', postBody({ trackedLink: link, piece: link }))).status, 400, link);
+    }
+    assert.equal((await app.call('/marketing/posts', 'POST', postBody({ piece: 'Link post', trackedLink: 'https://ehudai.com/signup?src=tiktok-reel' }))).status, 201);
+  } finally { await app.close(); }
+});
+
+test('emails create, edit, and reject duplicates, stale versions, missing rows, and unsafe links', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const created = await app.call('/marketing/emails', 'POST', emailBody());
+    assert.equal(created.status, 201);
+    assert.equal(created.data.email.sendDate, '2027-02-02');
+    assert.equal((await app.call('/marketing/emails', 'POST', emailBody())).status, 409);
+    const undated = await app.call('/marketing/emails', 'POST', emailBody({ sendDate: null, subject: 'Undated' }));
+    assert.equal(undated.data.email.sendDate, null);
+    const id = created.data.email.id;
+    const edited = await app.call(`/marketing/emails/${id}`, 'PUT', emailBody({ status: 'sent', sent: 500, version: 1 }));
+    assert.equal(edited.status, 200);
+    assert.equal(edited.data.email.version, 2);
+    assert.equal((await app.call(`/marketing/emails/${id}`, 'PUT', emailBody({ version: 1 }))).status, 409);
+    assert.equal((await app.call(`/marketing/emails/${randomUUID()}`, 'PUT', emailBody({ version: 1 }))).status, 404);
+    assert.equal((await app.call(`/marketing/emails/${id}`, 'PUT', emailBody({ version: 2, body: 'x'.repeat(8001) }))).status, 400);
+    assert.equal((await app.call('/marketing/emails', 'POST', emailBody({ subject: 'Bad link', trackedLink: 'javascript:void(0)' }))).status, 400);
+    const seeded = (await app.call('/marketing/emails')).data.emails;
+    assert.equal(seeded.length, 6);
+  } finally { await app.close(); }
+});
+
+test('sign-ups are not connected by default, and demo numbers are always labelled', async () => {
+  const offline = await fixture();
+  try {
+    await offline.signIn();
+    const report = (await offline.call('/marketing/signups')).data.signups;
+    assert.equal(report.status, 'not_connected');
+    assert.equal(report.total, null);
+    assert.deepEqual(report.sources, []);
+  } finally { await offline.close(); }
+
+  const demo = await fixture({ signups: createDemoSignups() });
+  try {
+    await demo.signIn();
+    const report = (await demo.call('/marketing/signups')).data.signups;
+    assert.equal(report.status, 'demo');
+    assert.match(report.message, /^Demo data/);
+    assert.equal(report.total, 2480);
+    assert.equal(report.ethiopia + report.international, report.total);
+    assert.equal(report.sources.reduce((sum: number, source: { count: number }) => sum + source.count, 0), 105);
+    assert.equal(report.daily.length, 14);
+    assert.equal(report.daily.at(-1).date, today);
+    const overview = (await demo.call('/marketing/overview')).data;
+    assert.equal(overview.signups.status, 'demo');
+  } finally { await demo.close(); }
+});
+
+test('overview rejects unknown channels and extra parameters', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    assert.equal((await app.call('/marketing/overview?channel=facebook')).status, 400);
+    assert.equal((await app.call('/marketing/overview?channel=all&extra=1')).status, 400);
+    assert.equal((await app.call('/marketing/overview?channel=youtube')).status, 200);
+  } finally { await app.close(); }
+});
+
+test('checkpoint shares add up to 4300 and elapsed time is clamped', () => {
+  const targets: ChannelTarget[] = [
+    { platform: 'youtube', name: 'YouTube', baseline: 18200, target: 22000 },
+    { platform: 'tiktok', name: 'TikTok', baseline: 8284, target: 13000 },
+    { platform: 'instagram', name: 'Instagram', baseline: 7936, target: 10000 },
+    { platform: 'linkedin', name: 'LinkedIn', baseline: 2000, target: 3000 },
+    { platform: 'telegram', name: 'Telegram', baseline: 93, target: 1500 },
+  ];
+  const shares = checkpointShares(targets);
+  const sum = Object.values(shares).reduce((total, value) => total + value, 0);
+  assert.ok(Math.abs(sum - CHECKPOINT_GAIN) < 1e-6);
+  assert.ok(Math.abs(shares.youtube - 3800 / 12987 * 4300) < 1e-6);
+  assert.equal(elapsedFraction('2026-11-01'), 0);
+  assert.equal(elapsedFraction('2027-06-01'), 1);
+  assert.ok(Math.abs(elapsedFraction(today) - 12 / 46) < 1e-9);
+});
+
+test('today is the calendar date in Addis Ababa', () => {
+  assert.match(todayInAddisAbaba(), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+const seedTargets: ChannelTarget[] = [
+  { platform: 'youtube', name: 'YouTube', baseline: 18200, target: 22000 },
+  { platform: 'tiktok', name: 'TikTok', baseline: 8284, target: 13000 },
+  { platform: 'instagram', name: 'Instagram', baseline: 7936, target: 10000 },
+  { platform: 'linkedin', name: 'LinkedIn', baseline: 2000, target: 3000 },
+  { platform: 'telegram', name: 'Telegram', baseline: 93, target: 1500 },
+];
+const seedPosts = [
+  { platform: 'tiktok' as const, postDate: '2026-12-14', status: 'planned' as const },
+  { platform: 'instagram' as const, postDate: '2026-12-14', status: 'planned' as const },
+  { platform: 'telegram' as const, postDate: '2026-12-14', status: 'planned' as const },
+];
+const notConnected = { status: 'not_connected' as const, message: '', total: null, paying: null, ethiopia: null, international: null, daily: [], sources: [] };
+
+test('health is null with no counts and needs two measures with data', () => {
+  const health = computeHealth({ channel: 'all', today, targets: seedTargets, counts: [], posts: [], emails: [], signups: notConnected });
+  assert.equal(health.score, null);
+  assert.equal(health.status, null);
+  const oneCount = computeHealth({
+    channel: 'all', today, targets: seedTargets, posts: [], emails: [], signups: notConnected,
+    counts: [{ platform: 'youtube', countedOn: '2026-12-01', followers: 18500 }],
+  });
+  assert.equal(oneCount.measures.find((measure) => measure.key === 'followers')?.score !== null, true);
+  assert.equal(oneCount.score, null);
+});
+
+test('health averages scored measures, names the weakest channel, and follows the channel filter', () => {
+  const counts = [
+    { platform: 'youtube' as const, countedOn: '2026-12-14', followers: 18446 },
+    { platform: 'telegram' as const, countedOn: '2026-12-10', followers: 93 },
+  ];
+  const posts = [
+    { ...seedPosts[0], status: 'posted' as const }, { ...seedPosts[1], status: 'posted' as const }, seedPosts[2],
+  ];
+  const all = computeHealth({ channel: 'all', today: '2026-12-14', targets: seedTargets, counts, posts, emails: [], signups: notConnected });
+  assert.equal(all.measures.find((measure) => measure.key === 'posts')?.score, 67);
+  assert.equal(all.weakest?.platform, 'telegram');
+  assert.equal(all.weakest?.score, 0);
+  // Follower pace across both counted channels is 36 and posts published is 67: their average is 51.5, which rounds to 52.
+  assert.equal(all.measures.find((measure) => measure.key === 'followers')?.score, 36);
+  assert.equal(all.score, 52);
+  assert.equal(all.status, 'behind');
+  const youtube = computeHealth({ channel: 'youtube', today: '2026-12-14', targets: seedTargets, counts, posts, emails: [], signups: notConnected });
+  assert.equal(youtube.measures.find((measure) => measure.key === 'followers')?.score, 50);
+  assert.equal(youtube.weakest, null);
+  assert.equal(youtube.measures.some((measure) => measure.key === 'signups_channel' && measure.score === null), true);
+});

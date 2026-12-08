@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { WorkspaceNavigation } from '../WorkspaceNavigation';
+import { WorkspaceNavigation, viewHref } from '../WorkspaceNavigation';
 import { categories, categoryLabel, ProspectError, safeHttpUrl, type Category, type Prospect, type ProspectFields } from '../prospects/api';
 import { ProspectForm } from '../prospects/ProspectForm';
 import { discoveryRequest, type Candidate, type DiscoveryState, type History, type RunDetail } from './api';
@@ -135,7 +135,7 @@ export function DiscoveryWorkspace({ csrfToken, username, onSessionExpired, onLo
   return <main className="workspace-main discovery-workspace">
     <div className="workspace-account"><span>Shared workspace · {username}</span><button className="link-button" disabled={logoutBusy||saveBusy} onClick={()=>requestLeave(onLogout)}>{logoutBusy?'Signing out…':'Sign out'}</button></div>
     {logoutError&&<p className="error-message" role="alert">{logoutError}</p>}
-    <WorkspaceNavigation active="discovery" onNavigate={()=>requestLeave(()=>{dirty.current=false;window.location.assign('/');})}/>
+    <WorkspaceNavigation active="discovery" onNavigate={(view)=>requestLeave(()=>{dirty.current=false;window.location.assign(viewHref(view));})}/>
     {pendingLeave&&<section className="discard-confirmation" aria-labelledby="discovery-discard-heading"><h2 id="discovery-discard-heading">Keep your changes?</h2><p>You have unsaved changes. Continuing will discard them.</p><div><button className="text-button" ref={keepButton} onClick={()=>{setPendingLeave(null);previousFocus.current?.focus();}}>Keep editing</button><button className="text-button" onClick={()=>{const action=pendingLeave.action;dirty.current=false;setPendingLeave(null);action();}}>Discard changes</button></div></section>}
     {review?<>
       <button className="back-button" disabled={saveBusy} onClick={()=>requestLeave(()=>{dirty.current=false;setReview(null);})}>Back to candidates</button>
