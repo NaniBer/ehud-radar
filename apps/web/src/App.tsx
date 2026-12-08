@@ -2,9 +2,18 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { request, type AuthState } from './features/auth/api';
 import { ProspectsWorkspace } from './features/prospects/ProspectsWorkspace';
 import { DiscoveryWorkspace } from './features/discovery/DiscoveryWorkspace';
+import { MarketingWorkspace } from './features/marketing/MarketingWorkspace';
+import { isWorkspaceView, type WorkspaceView } from './features/WorkspaceNavigation';
 import './styles.css';
 
 const initialSetupToken = new URLSearchParams(window.location.hash.slice(1)).get('setup') || '';
+// Overview is the landing page. Older prospect links without a view still open Prospects.
+function currentView(): WorkspaceView {
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get('view');
+  if (isWorkspaceView(view)) return view;
+  return params.has('prospect') || params.has('new') ? 'prospects' : 'overview';
+}
 const temporaryLoginPassword = import.meta.env.DEV ? import.meta.env.VITE_TEMPORARY_LOGIN_PASSWORD || '' : '';
 
 export default function App() {
@@ -84,9 +93,13 @@ export default function App() {
           {initialError && <><p className="intro">{initialError}</p><button className="primary-button" onClick={() => void loadState()}>Try again</button></>}
         </section></main>
       ) : state.authenticated ? (
-        new URLSearchParams(window.location.search).get('view') === 'discovery'
-          ? <DiscoveryWorkspace csrfToken={state.csrfToken} username={state.username} onSessionExpired={loadState} onLogout={() => void logout()} logoutBusy={busy} logoutError={error} />
-          : <ProspectsWorkspace csrfToken={state.csrfToken} username={state.username} onSessionExpired={loadState} onLogout={() => void logout()} logoutBusy={busy} logoutError={error} />
+        (() => {
+          const view = currentView();
+          const props = { csrfToken: state.csrfToken, username: state.username, onSessionExpired: loadState, onLogout: () => void logout(), logoutBusy: busy, logoutError: error };
+          if (view === 'discovery') return <DiscoveryWorkspace {...props} />;
+          if (view === 'prospects') return <ProspectsWorkspace {...props} />;
+          return <MarketingWorkspace view={view} {...props} />;
+        })()
       ) : (
         <main className="auth-main">
           <section className="auth-content" aria-labelledby="auth-heading">

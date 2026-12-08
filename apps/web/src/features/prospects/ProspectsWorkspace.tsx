@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { categories, categoryLabel, ProspectError, prospectRequest, safeHttpUrl, type Prospect, type ProspectFields, type ProspectList } from './api';
 import { ProspectForm } from './ProspectForm';
-import { WorkspaceNavigation } from '../WorkspaceNavigation';
+import { WorkspaceNavigation, viewHref } from '../WorkspaceNavigation';
 import { OutreachPanel } from '../outreach/OutreachPanel';
 
 type Route = { id: string | null; mode: 'directory' | 'view' | 'outreach' | 'edit' | 'new' };
@@ -98,7 +98,7 @@ export function ProspectsWorkspace({ csrfToken, username, onSessionExpired, onLo
   function navigate(next: Route, replace = false) {
     requestLeave(() => {
       dirty.current = false;
-      const url = new URL(window.location.href); url.searchParams.delete('prospect'); url.searchParams.delete('new'); url.searchParams.delete('panel');
+      const url = new URL(window.location.href); url.searchParams.delete('prospect'); url.searchParams.delete('new'); url.searchParams.delete('panel'); url.searchParams.set('view', 'prospects');
       if (next.id) url.searchParams.set('prospect', next.id);
       if (next.mode === 'outreach') url.searchParams.set('panel','outreach');
       if (next.mode === 'new') url.searchParams.set('new', 'prospect');
@@ -138,7 +138,7 @@ export function ProspectsWorkspace({ csrfToken, username, onSessionExpired, onLo
   return <main className="workspace-main prospects-workspace">
     <div className="workspace-account"><span>Shared workspace · {username}</span><button className="link-button" disabled={logoutBusy || saveBusy} onClick={() => requestLeave(onLogout)}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div>
     {logoutError && <p className="error-message" role="alert">{logoutError}</p>}
-    <WorkspaceNavigation active="prospects" onNavigate={() => requestLeave(() => { dirty.current = false; window.location.assign('/?view=discovery'); })} />
+    <WorkspaceNavigation active="prospects" onNavigate={(view) => requestLeave(() => { dirty.current = false; window.location.assign(viewHref(view)); })} />
     {pendingLeave && <section className="discard-confirmation" aria-labelledby="discard-heading">
       <h2 id="discard-heading">Keep your changes?</h2><p id="discard-description">You have unsaved changes. Continuing will discard them.</p>
       <div><button className="text-button" ref={keepEditingButton} aria-describedby="discard-description" onClick={() => { setPendingLeave(null); previousFocus.current?.focus(); }}>Keep editing</button><button className="text-button" onClick={() => { const action = pendingLeave.action; dirty.current = false; setPendingLeave(null); action(); }}>Discard changes</button></div>
