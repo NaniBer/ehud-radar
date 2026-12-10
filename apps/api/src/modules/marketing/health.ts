@@ -3,13 +3,14 @@
 import type { SignupChannel, SignupsReport } from './signups.js';
 
 export const BASELINE_DATE = '2026-11-26';
-export const CHECKPOINT_DATE = '2027-01-11';
+export const CHECKPOINT_DATE = '2027-01-04';
 export const CHECKPOINT_GAIN = 4300;
 export const ON_TRACK_FROM = 90;
 export const WATCH_FROM = 60;
 export const MIN_SCORED_MEASURES = 2;
 
-export type ChannelTarget = { platform: SignupChannel; name: string; baseline: number; target: number };
+// A channel with no target (X for now) has null baseline and target: it is tracked but never scored.
+export type ChannelTarget = { platform: SignupChannel; name: string; baseline: number | null; target: number | null };
 export type FollowerCount = { platform: SignupChannel; countedOn: string; followers: number };
 export type PostRecord = { platform: SignupChannel; postDate: string; status: 'planned' | 'posted' };
 export type EmailRecord = { sendDate: string | null; status: 'idea' | 'planned' | 'sent' };
@@ -29,10 +30,11 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 // Each channel's share of the checkpoint gain, in proportion to its target growth.
 // Returns unrounded values that add up to CHECKPOINT_GAIN (within floating-point error).
-export function checkpointShares(targets: ChannelTarget[]): Record<SignupChannel, number> {
-  const growth = targets.map((channel) => ({ platform: channel.platform, value: Math.max(0, channel.target - channel.baseline) }));
+export function checkpointShares(targets: ChannelTarget[]): Partial<Record<SignupChannel, number>> {
+  const scored = targets.filter((channel) => channel.baseline !== null && channel.target !== null);
+  const growth = scored.map((channel) => ({ platform: channel.platform, value: Math.max(0, channel.target! - channel.baseline!) }));
   const total = growth.reduce((sum, channel) => sum + channel.value, 0);
-  const shares = {} as Record<SignupChannel, number>;
+  const shares: Partial<Record<SignupChannel, number>> = {};
   for (const channel of growth) shares[channel.platform] = total > 0 ? (channel.value / total) * CHECKPOINT_GAIN : 0;
   return shares;
 }
@@ -75,10 +77,11 @@ export function computeHealth(input: {
   const pace: { platform: SignupChannel; name: string; ratio: number }[] = [];
   let countedChannels = 0;
   for (const target of included) {
+    if (target.baseline === null || target.target === null) continue;
     const latest = latestCount(counts, target.platform, today);
     if (!latest) continue;
     const gain = latest.followers - target.baseline;
-    const expected = shares[target.platform] * elapsed;
+    const expected = (shares[target.platform] ?? 0) * elapsed;
     gainSum += gain;
     expectedSum += expected;
     countedChannels += 1;
@@ -89,7 +92,9 @@ export function computeHealth(input: {
     score: countedChannels ? toScore(paceRatio(gainSum, expectedSum)) : null,
     detail: countedChannels
       ? `${Math.round(gainSum).toLocaleString('en-US')} gained against about ${Math.round(expectedSum).toLocaleString('en-US')} expected by now`
-      : 'No follower counts since 26 November yet. Enter them on Social to score this.',
+      : channel === 'x'
+        ? 'X has no follower target yet, so it is tracked but not scored.'
+        : 'No follower counts since 26 November yet. Enter them on Social to score this.',
   });
 
   // Posts published. Posts due are those dated on or before today.
@@ -136,6 +141,7 @@ export function computeHealth(input: {
 
   let gainTotal = 0;
   for (const target of included) {
+    if (target.baseline === null || target.target === null) continue;
     const latest = latestCount(counts, target.platform, today);
     if (latest) gainTotal += latest.followers - target.baseline;
   }

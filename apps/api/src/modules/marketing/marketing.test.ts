@@ -99,9 +99,9 @@ test('seeds exist once, and migrating again does not duplicate or overwrite them
       (SELECT COUNT(*) FROM marketing_follower_counts)::int AS counts,
       (SELECT COUNT(*) FROM marketing_posts)::int AS posts,
       (SELECT COUNT(*) FROM marketing_emails)::int AS emails`)).rows[0];
-    assert.deepEqual(await counts(), { targets: 5, counts: 5, posts: 11, emails: 4 });
+    assert.deepEqual(await counts(), { targets: 6, counts: 5, posts: 11, emails: 8 });
     await migrateDatabase(app.pool);
-    assert.deepEqual(await counts(), { targets: 5, counts: 5, posts: 11, emails: 4 });
+    assert.deepEqual(await counts(), { targets: 6, counts: 5, posts: 11, emails: 8 });
     const telegram = (await app.pool.query("SELECT baseline, target FROM marketing_targets WHERE platform = 'telegram'")).rows[0];
     assert.deepEqual(telegram, { baseline: 93, target: 1500 });
     const undated = (await app.pool.query("SELECT send_date, status FROM marketing_emails WHERE subject = 'Introduction with the Enterprise one-pager'")).rows[0];
@@ -177,7 +177,7 @@ test('emails create, edit, and reject duplicates, stale versions, missing rows, 
     assert.equal((await app.call(`/marketing/emails/${id}`, 'PUT', emailBody({ version: 2, body: 'x'.repeat(8001) }))).status, 400);
     assert.equal((await app.call('/marketing/emails', 'POST', emailBody({ subject: 'Bad link', trackedLink: 'javascript:void(0)' }))).status, 400);
     const seeded = (await app.call('/marketing/emails')).data.emails;
-    assert.equal(seeded.length, 6);
+    assert.equal(seeded.length, 10);
   } finally { await app.close(); }
 });
 
@@ -231,7 +231,7 @@ test('checkpoint shares add up to 4300 and elapsed time is clamped', () => {
   assert.ok(Math.abs(shares.youtube - 3800 / 12987 * 4300) < 1e-6);
   assert.equal(elapsedFraction('2026-11-01'), 0);
   assert.equal(elapsedFraction('2027-06-01'), 1);
-  assert.ok(Math.abs(elapsedFraction(today) - 12 / 46) < 1e-9);
+  assert.ok(Math.abs(elapsedFraction(today) - 12 / 39) < 1e-9);
 });
 
 test('today is the calendar date in Addis Ababa', () => {
@@ -276,12 +276,78 @@ test('health averages scored measures, names the weakest channel, and follows th
   assert.equal(all.measures.find((measure) => measure.key === 'posts')?.score, 67);
   assert.equal(all.weakest?.platform, 'telegram');
   assert.equal(all.weakest?.score, 0);
-  // Follower pace across both counted channels is 36 and posts published is 67: their average is 51.5, which rounds to 52.
-  assert.equal(all.measures.find((measure) => measure.key === 'followers')?.score, 36);
-  assert.equal(all.score, 52);
+  // Follower pace across both counted channels is 31 (checkpoint 4 Jan) and posts published is 67: their average is 49.
+  assert.equal(all.measures.find((measure) => measure.key === 'followers')?.score, 31);
+  assert.equal(all.score, 49);
   assert.equal(all.status, 'behind');
   const youtube = computeHealth({ channel: 'youtube', today: '2026-12-14', targets: seedTargets, counts, posts, emails: [], signups: notConnected });
-  assert.equal(youtube.measures.find((measure) => measure.key === 'followers')?.score, 50);
+  assert.equal(youtube.measures.find((measure) => measure.key === 'followers')?.score, 42);
   assert.equal(youtube.weakest, null);
   assert.equal(youtube.measures.some((measure) => measure.key === 'signups_channel' && measure.score === null), true);
+});
+
+test('X is tracked without a target: it is never scored, and it is left out of totals and pace', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    assert.equal((await app.call('/marketing/followers', 'PUT', { platform: 'x', countedOn: today, followers: 120 })).status, 200);
+    const overview = (await app.call('/marketing/overview?channel=x')).data;
+    const x = overview.channels.find((row: { platform: string }) => row.platform === 'x');
+    assert.equal(x.target, null);
+    assert.equal(x.progress, null);
+    assert.equal(x.current, 120);
+    assert.equal(overview.totals.target, 49500);
+    assert.equal(overview.totals.baseline, 36513);
+    assert.equal(overview.health.score, null);
+    assert.equal(overview.health.measures.find((measure: { key: string }) => measure.key === 'followers').score, null);
+    assert.equal(overview.health.measures.find((measure: { key: string }) => measure.key === 'followers').detail,
+      'X has no follower target yet, so it is tracked but not scored.');
+  } finally { await app.close(); }
+});
+
+test('launch readiness starts open, toggles, and rejects unknown items and bad bodies', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const readiness = (await app.call('/marketing/overview')).data.readiness;
+    assert.equal(readiness.length, 7);
+    assert.ok(readiness.every((item: { done: boolean }) => item.done === false));
+    assert.equal((await app.call('/marketing/readiness/bios', 'PUT', { done: true })).status, 200);
+    assert.equal((await app.call('/marketing/readiness/no-such-item', 'PUT', { done: true })).status, 404);
+    assert.equal((await app.call('/marketing/readiness/bios', 'PUT', { done: 'yes' })).status, 400);
+    const after = (await app.call('/marketing/overview')).data.readiness.find((item: { key: string }) => item.key === 'bios');
+    assert.equal(after.done, true);
+  } finally { await app.close(); }
+});
+
+test('posts accept a content type and language from the plan, and reject others', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const created = await app.call('/marketing/posts', 'POST', postBody({ piece: 'Typed post', contentType: 'Your turn', language: 'Amharic' }));
+    assert.equal(created.status, 201);
+    assert.equal(created.data.post.contentType, 'Your turn');
+    assert.equal(created.data.post.language, 'Amharic');
+    assert.equal((await app.call('/marketing/posts', 'POST', postBody({ piece: 'Bad type', contentType: 'Memes' }))).status, 400);
+    assert.equal((await app.call('/marketing/posts', 'POST', postBody({ piece: 'Bad language', language: 'French' }))).status, 400);
+    const seeded = (await app.call('/marketing/posts')).data.posts.find((row: { piece: string; platform: string }) =>
+      row.piece === 'Best-of reel' && row.platform === 'telegram');
+    assert.equal(seeded.contentType, 'The work');
+    assert.equal(seeded.language, 'Amharic');
+  } finally { await app.close(); }
+});
+
+test('the Genna email no longer promises birr payment, and the four planned sends are present as ideas', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const emails = (await app.call('/marketing/emails')).data.emails;
+    const genna = emails.find((row: { subject: string }) => row.subject === 'Melkam Genna from EHUDAI');
+    assert.equal(genna.body.includes('birr'), false);
+    for (const subject of ['Office announcement', 'Masterclass registration', 'Build it yourself challenge', 'Short film release']) {
+      const row = emails.find((item: { subject: string }) => item.subject === subject);
+      assert.equal(row.status, 'idea', subject);
+      assert.equal(row.sendDate, null, subject);
+    }
+  } finally { await app.close(); }
 });

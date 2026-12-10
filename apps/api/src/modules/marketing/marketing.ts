@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { protectWrite, requireAccount, type AuthOptions } from '../auth/auth.js';
 import { BASELINE_DATE, checkpointShares, computeHealth, type ChannelFilter } from './health.js';
 import { createNotConnectedSignups, signupChannels, type SignupChannel, type SignupsProvider } from './signups.js';
+import { contentTypes, keyDates, postLanguages, readinessItems } from './plan.js';
 
 export type MarketingOptions = AuthOptions & { marketing?: { today?: () => string; signups?: SignupsProvider } };
 
@@ -40,6 +41,8 @@ const postFields = {
   date: isoDate,
   platform,
   piece: z.string().trim().min(1).max(200),
+  contentType: z.enum(contentTypes).nullable().default(null),
+  language: z.enum(postLanguages).nullable().default(null),
   status: z.enum(['planned', 'posted']).default('planned'),
   views: optionalCount,
   likes: optionalCount,
@@ -64,13 +67,14 @@ const emailFields = {
 const emailInput = z.object(emailFields).strict();
 const emailUpdate = z.object({ ...emailFields, version }).strict();
 
-const postColumns = `id, TO_CHAR(post_date, 'YYYY-MM-DD') AS post_date, platform, piece, status, views, likes, comments,
-  tracked_link, version, created_at, updated_at`;
+const postColumns = `id, TO_CHAR(post_date, 'YYYY-MM-DD') AS post_date, platform, piece, content_type, language, status,
+  views, likes, comments, tracked_link, version, created_at, updated_at`;
 const emailColumns = `id, TO_CHAR(send_date, 'YYYY-MM-DD') AS send_date, audience, subject, body, status, sent, opens,
   clicks, signups, unsubscribes, tracked_link, version, created_at, updated_at`;
 
 type PostRow = {
-  id: string; post_date: string; platform: SignupChannel; piece: string; status: 'planned' | 'posted';
+  id: string; post_date: string; platform: SignupChannel; piece: string; content_type: string | null; language: string | null;
+  status: 'planned' | 'posted';
   views: number | null; likes: number | null; comments: number | null; tracked_link: string;
   version: number; created_at: Date | string; updated_at: Date | string;
 };
@@ -83,7 +87,8 @@ type EmailRow = {
 
 export function post(row: PostRow) {
   return {
-    id: row.id, date: row.post_date, platform: row.platform, piece: row.piece, status: row.status,
+    id: row.id, date: row.post_date, platform: row.platform, piece: row.piece, contentType: row.content_type,
+    language: row.language, status: row.status,
     views: row.views, likes: row.likes, comments: row.comments, trackedLink: row.tracked_link, version: row.version,
     createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -135,10 +140,10 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
     if (!parsed.success) return invalid(response, parsed.error);
     const channel: ChannelFilter = parsed.data.channel;
     const asOf = todayFor();
-    const [targetRows, countRows, postRows, emailRows, report] = await Promise.all([
-      pool.query<{ platform: SignupChannel; name: string; baseline: number; target: number }>(
+    const [targetRows, countRows, postRows, emailRows, report, readinessRows] = await Promise.all([
+      pool.query<{ platform: SignupChannel; name: string; baseline: number | null; target: number | null }>(
         `SELECT platform, name, baseline, target FROM marketing_targets
-          ORDER BY array_position(ARRAY['youtube','tiktok','instagram','linkedin','telegram'], platform)`),
+          ORDER BY array_position(ARRAY['youtube','tiktok','instagram','linkedin','telegram','x'], platform)`),
       pool.query<{ platform: SignupChannel; counted_on: string; followers: number }>(
         `SELECT platform, TO_CHAR(counted_on, 'YYYY-MM-DD') AS counted_on, followers FROM marketing_follower_counts`),
       pool.query<{ platform: SignupChannel; post_date: string; status: 'planned' | 'posted' }>(
@@ -146,6 +151,7 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
       pool.query<{ send_date: string | null; status: 'idea' | 'planned' | 'sent' }>(
         `SELECT TO_CHAR(send_date, 'YYYY-MM-DD') AS send_date, status FROM marketing_emails`),
       signups.report(asOf),
+      pool.query<{ key: string; label: string; done: boolean }>('SELECT id AS key, label, done FROM marketing_readiness ORDER BY sort_order'),
     ]);
     const targets = targetRows.rows;
     const counts = countRows.rows.map((row) => ({ platform: row.platform, countedOn: row.counted_on, followers: row.followers }));
@@ -157,21 +163,27 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
       const own = counts.filter((count) => count.platform === target.platform)
         .sort((a, b) => a.countedOn.localeCompare(b.countedOn)).at(-1);
       const current = own?.followers ?? target.baseline;
+      const hasTarget = target.baseline !== null && target.target !== null;
+      const share = shares[target.platform];
       return {
         platform: target.platform, name: target.name, baseline: target.baseline, target: target.target, current,
-        gained: current - target.baseline,
-        progress: target.target > 0 ? Math.min(100, Math.max(0, Math.round((current / target.target) * 100))) : 0,
+        gained: hasTarget && current !== null ? current - target.baseline! : null,
+        progress: hasTarget && current !== null && target.target! > 0
+          ? Math.min(100, Math.max(0, Math.round((current / target.target!) * 100))) : null,
         lastCountedOn: own?.countedOn ?? null,
-        checkpointShare: Math.round(shares[target.platform]),
+        checkpointShare: share === undefined ? null : Math.round(share),
       };
     });
-    const totals = channels.reduce((sum, channelRow) => ({
-      baseline: sum.baseline + channelRow.baseline, target: sum.target + channelRow.target,
-      current: sum.current + channelRow.current, gained: sum.gained + channelRow.gained,
+    // Totals cover the channels with a target, so X's counts never inflate the 36,500 to 49,500 goal.
+    const scoredRows = channels.filter((row) => row.target !== null && row.baseline !== null);
+    const totals = scoredRows.reduce((sum, row) => ({
+      baseline: sum.baseline + row.baseline!, target: sum.target + row.target!,
+      current: sum.current + (row.current ?? row.baseline!), gained: sum.gained + (row.gained ?? 0),
     }), { baseline: 0, target: 0, current: 0, gained: 0 });
 
     const health = computeHealth({ channel, today: asOf, targets, counts, posts, emails, signups: report });
-    response.json({ asOf, channel, channels, totals, health, signups: report });
+    const readiness = readinessRows.rows.map((row) => ({ key: row.key, label: row.label, done: row.done }));
+    response.json({ asOf, channel, channels, totals, health, signups: report, keyDates, readiness });
   });
 
   router.get('/signups', async (_request, response) => {
@@ -199,6 +211,17 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
     response.json({ count: { id: row.id, platform: row.platform, countedOn: row.counted_on, followers: row.followers } });
   });
 
+  router.put('/readiness/:key', protectWrite(origin), async (request, response) => {
+    const parsed = z.object({ done: z.boolean() }).strict().safeParse(request.body);
+    if (!parsed.success) return invalid(response, parsed.error);
+    const key = request.params.key as string;
+    const result = await pool.query<{ key: string; label: string; done: boolean }>(
+      'UPDATE marketing_readiness SET done = $2, updated_at = NOW() WHERE id = $1 RETURNING id AS key, label, done',
+      [key, parsed.data.done]);
+    if (!result.rowCount) return response.status(404).json({ error: 'This could not be found.' });
+    response.json({ item: result.rows[0] });
+  });
+
   router.get('/posts', async (_request, response) => {
     const result = await pool.query<PostRow>(`SELECT ${postColumns} FROM marketing_posts ORDER BY post_date, piece, platform`);
     response.json({ posts: result.rows.map(post) });
@@ -210,9 +233,10 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
     const data = parsed.data;
     try {
       const result = await pool.query<PostRow>(`INSERT INTO marketing_posts
-        (post_date, platform, piece, status, views, likes, comments, tracked_link)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${postColumns}`,
-      [data.date, data.platform, data.piece, data.status, data.views, data.likes, data.comments, data.trackedLink]);
+        (post_date, platform, piece, content_type, language, status, views, likes, comments, tracked_link)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING ${postColumns}`,
+      [data.date, data.platform, data.piece, data.contentType, data.language, data.status, data.views, data.likes,
+        data.comments, data.trackedLink]);
       response.status(201).json({ post: post(result.rows[0]) });
     } catch (error) {
       if (!duplicate(response, error, 'This post is already planned for that day and platform.')) throw error;
@@ -226,10 +250,11 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
     const id = request.params.id as string;
     try {
       const result = await pool.query<PostRow>(`UPDATE marketing_posts SET post_date = $1, platform = $2, piece = $3,
-        status = $4, views = $5, likes = $6, comments = $7, tracked_link = $8, version = version + 1, updated_at = NOW()
-        WHERE id = $9 AND version = $10 RETURNING ${postColumns}`,
-      [data.date, data.platform, data.piece, data.status, data.views, data.likes, data.comments, data.trackedLink,
-        id, data.version]);
+        content_type = $4, language = $5, status = $6, views = $7, likes = $8, comments = $9, tracked_link = $10,
+        version = version + 1, updated_at = NOW()
+        WHERE id = $11 AND version = $12 RETURNING ${postColumns}`,
+      [data.date, data.platform, data.piece, data.contentType, data.language, data.status, data.views, data.likes,
+        data.comments, data.trackedLink, id, data.version]);
       if (!result.rowCount) return staleOrMissing(pool, response, 'marketing_posts', id);
       response.json({ post: post(result.rows[0]) });
     } catch (error) {

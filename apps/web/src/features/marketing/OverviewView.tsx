@@ -4,11 +4,12 @@ import {
   type Channel, type Email, type Overview, type Post, type SignupsReport,
 } from './api';
 import { DemoChip, ProgressBar } from './shared';
+import { marketingRequest, MarketingError } from './api';
 
 const statusLabels = { on_track: 'On track', watch: 'Watch', behind: 'Behind' } as const;
 const emailStatusLabels = { idea: 'Idea', planned: 'Planned', sent: 'Sent' } as const;
 
-export function OverviewView({ onSessionExpired }: { onSessionExpired: () => void }) {
+export function OverviewView({ csrfToken, onSessionExpired }: { csrfToken: string; onSessionExpired: () => void }) {
   const [channel, setChannel] = useState<Channel>('all');
   const overview = useMarketingResource<Overview>(`/overview?channel=${channel}`, onSessionExpired);
   const posts = useMarketingResource<{ posts: Post[] }>('/posts', onSessionExpired);
@@ -23,6 +24,10 @@ export function OverviewView({ onSessionExpired }: { onSessionExpired: () => voi
       <SubscribersCard signups={data.signups} />
       <HealthCard overview={data} channel={channel} onChannel={setChannel} />
       <FollowersCard overview={data} />
+      <div className="mk-columns">
+        <KeyDatesCard keyDates={data.keyDates} asOf={data.asOf} />
+        <ReadinessCard items={data.readiness} csrfToken={csrfToken} onSessionExpired={onSessionExpired} onChanged={overview.reload} />
+      </div>
       <div className="mk-columns">
         <UpcomingPosts asOf={data.asOf} posts={posts.data?.posts} error={posts.error} />
         <UpcomingEmails asOf={data.asOf} emails={emails.data?.emails} error={emails.error} />
@@ -80,7 +85,7 @@ function HealthCard({ overview, channel, onChannel }: { overview: Overview; chan
       </li>)}
     </ul>
     {health.weakest && <p className="mk-note">Weakest channel: <strong>{health.weakest.name}</strong>, {health.weakest.score} out of 100 on follower pace.</p>}
-    <p className="mk-detail">{formatNumber(health.checkpoint.gain)} new followers since 26 Nov{share !== undefined ? ` toward about ${formatNumber(share)}` : ''} by the checkpoint on {formatDay(health.checkpoint.date)}.</p>
+    <p className="mk-detail">{formatNumber(health.checkpoint.gain)} new followers since 26 Nov{share != null ? ` toward about ${formatNumber(share)}` : ''} by the checkpoint on {formatDay(health.checkpoint.date)}.</p>
     <p className="mk-small-print">How the score works: follower pace compares the gain since 26 November with a straight line to 4,300 new followers by 11 January, split across channels by their target growth. Posts and emails count what was due by today. The score is the average of the measures that have data, with On track from 90 and Watch from 60. These measures and cut-offs are a proposal for the team to agree.</p>
   </section>;
 }
@@ -90,10 +95,13 @@ function FollowersCard({ overview }: { overview: Overview }) {
     <h2 id="followers-heading">Followers against target</h2>
     <p className="mk-detail">Baseline recorded 26 Nov 2026. All platforms: {formatNumber(overview.totals.current)} of {formatNumber(overview.totals.target)}.</p>
     <ul className="mk-measures">
-      {overview.channels.map((item) => <li key={item.platform}>
-        <div className="mk-row-head"><span>{item.name}</span><span>{formatNumber(item.current)} of {formatNumber(item.target)}</span></div>
+      {overview.channels.map((item) => item.target === null || item.progress === null ? <li key={item.platform}>
+        <div className="mk-row-head"><span>{item.name}</span><span>{item.current === null ? 'No count yet' : formatNumber(item.current)}</span></div>
+        <p className="mk-detail">Tracked, no target yet · not scored{item.lastCountedOn ? ` · last count ${formatDay(item.lastCountedOn)}` : ''}</p>
+      </li> : <li key={item.platform}>
+        <div className="mk-row-head"><span>{item.name}</span><span>{formatNumber(item.current ?? 0)} of {formatNumber(item.target ?? 0)}</span></div>
         <ProgressBar value={item.progress} label={`${item.name} progress to target`} />
-        <p className="mk-detail">{item.gained >= 0 ? '+' : ''}{formatNumber(item.gained)} since the baseline · {item.lastCountedOn && item.lastCountedOn !== '2026-11-26' ? `last count ${formatDay(item.lastCountedOn)}` : 'no new count yet'}</p>
+        <p className="mk-detail">{(item.gained ?? 0) >= 0 ? '+' : ''}{formatNumber(item.gained ?? 0)} since the baseline · {item.lastCountedOn && item.lastCountedOn !== '2026-11-26' ? `last count ${formatDay(item.lastCountedOn)}` : 'no new count yet'}</p>
       </li>)}
     </ul>
   </section>;
@@ -120,5 +128,47 @@ function UpcomingEmails({ asOf, emails, error }: { asOf: string; emails?: Email[
         <span className="mk-list-date">{email.sendDate ? formatDay(email.sendDate) : 'Date to be set'}</span>
         <span>{email.subject} · {email.audience} · {emailStatusLabels[email.status]}</span>
       </li>)}</ul> : <p className="mk-muted">No emails are waiting to go out.</p>}
+  </section>;
+}
+
+function KeyDatesCard({ keyDates, asOf }: { keyDates: Overview['keyDates']; asOf: string }) {
+  return <section className="mk-card" aria-labelledby="key-dates-heading">
+    <h2 id="key-dates-heading">Key dates</h2>
+    <ul className="mk-list">{keyDates.map((item) => <li key={item.date + item.label}>
+      <span className="mk-list-date">{formatDay(item.date)}</span>
+      <span>{item.label}{item.date === asOf ? ' · today' : item.date < asOf ? ' · passed' : ''}</span>
+    </li>)}</ul>
+  </section>;
+}
+
+function ReadinessCard({ items, csrfToken, onSessionExpired, onChanged }: {
+  items: Overview['readiness']; csrfToken: string; onSessionExpired: () => void; onChanged: () => void;
+}) {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const doneCount = items.filter((item) => item.done).length;
+
+  async function toggle(key: string, done: boolean) {
+    if (busyKey) return;
+    setBusyKey(key); setError('');
+    try {
+      await marketingRequest(`/readiness/${encodeURIComponent(key)}`, { method: 'PUT', body: { done }, csrfToken });
+      onChanged();
+    } catch (cause) {
+      if (cause instanceof MarketingError && cause.status === 401) onSessionExpired();
+      setError(cause instanceof Error ? cause.message : 'Could not save. Try again.');
+    } finally { setBusyKey(null); }
+  }
+
+  return <section className="mk-card" aria-labelledby="readiness-heading">
+    <h2 id="readiness-heading">Launch readiness</h2>
+    <p className="mk-detail">{doneCount} of {items.length} done. Tick each task when it is finished.</p>
+    {error && <p className="error-message" role="alert">{error}</p>}
+    <ul className="mk-list mk-readiness">{items.map((item) => <li key={item.key}>
+      <label className="mk-check">
+        <input type="checkbox" checked={item.done} disabled={busyKey !== null} onChange={(event) => void toggle(item.key, event.target.checked)} />
+        <span>{item.label}</span>
+      </label>
+    </li>)}</ul>
   </section>;
 }
