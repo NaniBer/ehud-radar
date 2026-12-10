@@ -1,5 +1,6 @@
 import pg from 'pg';
 import type { Pool } from 'pg';
+import { readinessItems } from '../modules/marketing/plan.js';
 
 export function openDatabase(connectionString: string) {
   return new pg.Pool({ connectionString, connectionTimeoutMillis: 5000, max: 10 });
@@ -115,10 +116,10 @@ export async function migrateDatabase(pool: Pool) {
     CREATE UNIQUE INDEX IF NOT EXISTS outreach_cached_draft_idx ON outreach_drafts(prospect_id,input_key) WHERE origin='ai' AND status IN ('running','completed');
     CREATE UNIQUE INDEX IF NOT EXISTS outreach_one_running_idx ON outreach_drafts(status) WHERE status='running';
     CREATE TABLE IF NOT EXISTS marketing_targets (
-      platform TEXT PRIMARY KEY CHECK (platform IN ('youtube','tiktok','instagram','linkedin','telegram')),
+      platform TEXT PRIMARY KEY CHECK (platform IN ('youtube','tiktok','instagram','linkedin','telegram','x')),
       name TEXT NOT NULL,
-      baseline INTEGER NOT NULL CHECK (baseline >= 0),
-      target INTEGER NOT NULL CHECK (target >= 0)
+      baseline INTEGER CHECK (baseline IS NULL OR baseline >= 0),
+      target INTEGER CHECK (target IS NULL OR target >= 0)
     );
     CREATE TABLE IF NOT EXISTS marketing_follower_counts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -131,7 +132,7 @@ export async function migrateDatabase(pool: Pool) {
     CREATE TABLE IF NOT EXISTS marketing_posts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       post_date DATE NOT NULL,
-      platform TEXT NOT NULL CHECK (platform IN ('youtube','tiktok','instagram','linkedin','telegram')),
+      platform TEXT NOT NULL CHECK (platform IN ('youtube','tiktok','instagram','linkedin','telegram','x')),
       piece TEXT NOT NULL CHECK (char_length(piece) BETWEEN 1 AND 200),
       status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned','posted')),
       views INTEGER CHECK (views IS NULL OR views >= 0),
@@ -144,6 +145,13 @@ export async function migrateDatabase(pool: Pool) {
       UNIQUE (post_date, platform, piece)
     );
     CREATE INDEX IF NOT EXISTS marketing_posts_date_idx ON marketing_posts (post_date, platform);
+    CREATE TABLE IF NOT EXISTS marketing_readiness (
+      id TEXT PRIMARY KEY CHECK (char_length(id) BETWEEN 1 AND 60),
+      label TEXT NOT NULL,
+      sort_order INTEGER NOT NULL,
+      done BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     CREATE TABLE IF NOT EXISTS marketing_emails (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       send_date DATE,
@@ -163,14 +171,36 @@ export async function migrateDatabase(pool: Pool) {
       UNIQUE (audience, subject)
     );
   `);
+  await upgradeMarketing(pool);
   await seedMarketing(pool);
 }
 
+// Brings an existing marketing schema up to date. Every statement is safe to run again.
+const postPlatformValues = "('youtube','tiktok','instagram','linkedin','telegram','x')";
+async function upgradeMarketing(pool: Pool) {
+  await pool.query(`
+    ALTER TABLE marketing_targets ALTER COLUMN baseline DROP NOT NULL, ALTER COLUMN target DROP NOT NULL;
+    ALTER TABLE marketing_targets DROP CONSTRAINT IF EXISTS marketing_targets_platform_check;
+    ALTER TABLE marketing_targets ADD CONSTRAINT marketing_targets_platform_check CHECK (platform IN ${postPlatformValues});
+    ALTER TABLE marketing_posts DROP CONSTRAINT IF EXISTS marketing_posts_platform_check;
+    ALTER TABLE marketing_posts ADD CONSTRAINT marketing_posts_platform_check CHECK (platform IN ${postPlatformValues});
+    ALTER TABLE marketing_posts ADD COLUMN IF NOT EXISTS content_type TEXT
+      CHECK (content_type IS NULL OR content_type IN ('Getting ready','The work','The people','How it''s made','Your turn'));
+    ALTER TABLE marketing_posts ADD COLUMN IF NOT EXISTS language TEXT
+      CHECK (language IS NULL OR language IN ('English','English + Amharic subtitles','Amharic'));
+  `);
+  // The Genna email carried a birr sentence the plan only allows once it is confirmed. Remove it from existing rows.
+  await pool.query(`UPDATE marketing_emails SET body = REPLACE(body, ' You can pay in birr.', ''), version = version + 1
+    WHERE subject = 'Melkam Genna from EHUDAI' AND body LIKE '%You can pay in birr.%'`);
+}
+
 // Real starting data from the campaign plan. Re-running never duplicates or overwrites rows.
-const marketingTargetSeeds = [
+const marketingTargetSeeds: [string, string, number | null, number | null][] = [
   ['youtube', 'YouTube', 18200, 22000], ['tiktok', 'TikTok', 8284, 13000], ['instagram', 'Instagram', 7936, 10000],
   ['linkedin', 'LinkedIn', 2000, 3000], ['telegram', 'Telegram', 93, 1500],
-] as const;
+  // X is a secondary channel with no follower target yet: tracked, never scored.
+  ['x', 'X', null, null],
+];
 const marketingPostSeeds: [string, string, string][] = [
   ['2026-12-14', 'tiktok', 'Best-of reel'], ['2026-12-14', 'instagram', 'Best-of reel'], ['2026-12-14', 'telegram', 'Best-of reel'],
   ['2026-12-15', 'linkedin', 'Proof post'],
@@ -189,24 +219,47 @@ const marketingEmailSeeds: [string | null, string, string, string, 'idea' | 'pla
   ['2027-01-05', 'Ethiopia', 'Melkam Genna from EHUDAI', [
     'Hi [name],', '',
     'Happy Genna from all of us at EHUDAI. Thank you for being with us this year.', '',
-    'Got an idea for the new year? Start it in our dashboard: [link]. You can pay in birr.', '',
+    'Got an idea for the new year? Start it in our dashboard: [link].', '',
     'Ready when you are.', '',
     '[Unsubscribe link]',
   ].join('\n'), 'planned'],
+  [null, 'International', 'Office announcement', '', 'idea'],
+  [null, 'International', 'Masterclass registration', '', 'idea'],
+  [null, 'International', 'Build it yourself challenge', '', 'idea'],
+  [null, 'International', 'Short film release', '', 'idea'],
   [null, 'Enterprise warm', 'Thank-you to past clients and event guests', '', 'idea'],
   [null, 'Enterprise cold', 'Introduction with the Enterprise one-pager', '', 'idea'],
 ];
+
+// Content type and language follow the plan: Getting ready, The work, The people, How it's made, Your turn;
+// English with Amharic subtitles for the international platforms, Amharic for Telegram.
+function postClassification(piece: string, platform: string): [string, string] {
+  const contentType = piece === "How it's made" ? "How it's made" : 'The work';
+  const language = platform === 'telegram' ? 'Amharic' : platform === 'linkedin' ? 'English' : 'English + Amharic subtitles';
+  return [contentType, language];
+}
+
 
 async function seedMarketing(pool: Pool) {
   for (const [platform, name, baseline, target] of marketingTargetSeeds) {
     await pool.query('INSERT INTO marketing_targets (platform, name, baseline, target) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
       [platform, name, baseline, target]);
-    await pool.query(`INSERT INTO marketing_follower_counts (platform, counted_on, followers)
-      VALUES ($1, DATE '2026-11-26', $2) ON CONFLICT DO NOTHING`, [platform, baseline]);
+    if (baseline !== null) {
+      await pool.query(`INSERT INTO marketing_follower_counts (platform, counted_on, followers)
+        VALUES ($1, DATE '2026-11-26', $2) ON CONFLICT DO NOTHING`, [platform, baseline]);
+    }
   }
   for (const [postDate, platform, piece] of marketingPostSeeds) {
     await pool.query('INSERT INTO marketing_posts (post_date, platform, piece) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
       [postDate, platform, piece]);
+    // Fills the type and language only where they are still empty, so edits are never overwritten.
+    const [contentType, language] = postClassification(piece, platform);
+    await pool.query(`UPDATE marketing_posts SET content_type = COALESCE(content_type, $4), language = COALESCE(language, $5)
+      WHERE post_date = $1 AND platform = $2 AND piece = $3`, [postDate, platform, piece, contentType, language]);
+  }
+  for (const [index, { key, label }] of readinessItems.entries()) {
+    await pool.query('INSERT INTO marketing_readiness (id, label, sort_order) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [key, label, index + 1]);
   }
   for (const [sendDate, audience, subject, body, status] of marketingEmailSeeds) {
     await pool.query(`INSERT INTO marketing_emails (send_date, audience, subject, body, status)

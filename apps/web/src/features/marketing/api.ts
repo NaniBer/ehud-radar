@@ -4,7 +4,12 @@ export const platforms = [
   { value: 'youtube', label: 'YouTube' }, { value: 'tiktok', label: 'TikTok' },
   { value: 'instagram', label: 'Instagram' }, { value: 'linkedin', label: 'LinkedIn' },
   { value: 'telegram', label: 'Telegram' },
+  { value: 'x', label: 'X' },
 ] as const;
+export const contentTypes = ['Getting ready', 'The work', 'The people', "How it's made", 'Your turn'] as const;
+export type ContentType = typeof contentTypes[number];
+export const postLanguages = ['English', 'English + Amharic subtitles', 'Amharic'] as const;
+export type PostLanguage = typeof postLanguages[number];
 export type Platform = typeof platforms[number]['value'];
 export type Channel = 'all' | Platform;
 export const audiences = ['International', 'Ethiopia', 'Enterprise warm', 'Enterprise cold'] as const;
@@ -21,8 +26,11 @@ export type SignupsReport = {
 };
 export type Overview = {
   asOf: string; channel: Channel;
-  channels: { platform: Platform; name: string; baseline: number; target: number; current: number; gained: number;
-    progress: number; lastCountedOn: string | null; checkpointShare: number }[];
+  // X has no target yet, so its baseline, target, gained, progress and share are null.
+  channels: { platform: Platform; name: string; baseline: number | null; target: number | null; current: number | null;
+    gained: number | null; progress: number | null; lastCountedOn: string | null; checkpointShare: number | null }[];
+  keyDates: { date: string; label: string }[];
+  readiness: { key: string; label: string; done: boolean }[];
   totals: { baseline: number; target: number; current: number; gained: number };
   health: {
     score: number | null; status: 'on_track' | 'watch' | 'behind' | null; measures: Measure[];
@@ -32,7 +40,8 @@ export type Overview = {
   signups: SignupsReport;
 };
 export type Post = {
-  id: string; date: string; platform: Platform; piece: string; status: PostStatus;
+  id: string; date: string; platform: Platform; piece: string; contentType: ContentType | null;
+  language: PostLanguage | null; status: PostStatus;
   views: number | null; likes: number | null; comments: number | null; trackedLink: string; version: number;
 };
 export type PostFields = Omit<Post, 'id' | 'version'>;

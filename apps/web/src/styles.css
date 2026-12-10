@@ -318,6 +318,7 @@ h2 { font-size: 24px; letter-spacing: -.025em; margin: 0 0 12px; }
 .mk-list { list-style: none; margin: 0; padding: 0; }
 .mk-list li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .mk-list li:last-child { border-bottom: 0; }
+.mk-readiness li { grid-template-columns: 1fr; }
 .mk-list-date { color: var(--muted); }
 .mk-table-scroll { position: relative; overflow-x: auto; margin: 0 0 12px; }
 .mk-table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 640px; }
@@ -361,4 +362,7 @@ h2 { font-size: 24px; letter-spacing: -.025em; margin: 0 0 12px; }
   .mk-chart-value { display: none; }
   .mk-actions .primary-button, .mk-actions .text-button { flex: 1 1 auto; }
 }
+.mk-check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.mk-check input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: #8fb34f; }
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

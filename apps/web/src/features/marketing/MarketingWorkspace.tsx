@@ -29,7 +29,7 @@ export function MarketingWorkspace({ view, csrfToken, username, onSessionExpired
     <div className="workspace-account"><span>Shared workspace · {username}</span><button className="link-button" disabled={logoutBusy} onClick={() => leave(onLogout)}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div>
     {logoutError && <p className="error-message" role="alert">{logoutError}</p>}
     <WorkspaceNavigation active={view} onNavigate={(next) => leave(() => window.location.assign(viewHref(next)))} />
-    {view === 'overview' && <OverviewView onSessionExpired={onSessionExpired} />}
+    {view === 'overview' && <OverviewView csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
     {view === 'social' && <SocialView csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={onDirtyChange} />}
     {view === 'signups' && <SignupsView onSessionExpired={onSessionExpired} />}
     {view === 'email' && <EmailView csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={onDirtyChange} />}

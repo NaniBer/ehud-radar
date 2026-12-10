@@ -1,6 +1,7 @@
 // Sign-up numbers come from one swappable connection. Until the tech team provides
 // a real feed, Radar either says it is not connected or shows clearly labelled demo data.
-export const signupChannels = ['youtube', 'tiktok', 'instagram', 'linkedin', 'telegram'] as const;
+// X is tracked as a secondary channel. It has no follower target yet, so it is never scored.
+export const signupChannels = ['youtube', 'tiktok', 'instagram', 'linkedin', 'telegram', 'x'] as const;
 export type SignupChannel = typeof signupChannels[number];
 
 export type SignupSource = { name: string; where: string; platform: SignupChannel | 'email' | 'none'; count: number };
