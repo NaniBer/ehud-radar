@@ -5,6 +5,7 @@ import {
   type PostStatus,
 } from './api';
 import { SrOnly } from './shared';
+import { BufferInsights } from './BufferInsights';
 
 type Props = { csrfToken: string; onSessionExpired: () => void; onDirtyChange: (dirty: boolean) => void };
 
@@ -34,6 +35,8 @@ export function SocialView({ csrfToken, onSessionExpired, onDirtyChange }: Props
     <h1 id="social-heading">Social</h1>
     <p className="intro">Plan posts, log how they did, and record follower counts each week.</p>
     {notice && <p className="save-notice" role="status">{notice}</p>}
+
+    <BufferInsights onSessionExpired={onSessionExpired} />
 
     <section className="mk-card" aria-labelledby="posts-heading">
       <div className="mk-card-title"><h2 id="posts-heading">Posts</h2>

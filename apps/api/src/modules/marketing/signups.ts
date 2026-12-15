@@ -6,7 +6,15 @@ export type SignupChannel = typeof signupChannels[number];
 
 export type SignupSource = { name: string; where: string; platform: SignupChannel | 'email' | 'none'; count: number };
 export type SignupsReport = {
-  status: 'connected' | 'demo' | 'not_connected';
+  status: 'connected' | 'demo' | 'not_connected' | 'error';
+  // Set when the live service could not be reached and these are the last numbers it gave.
+  stale?: string;
+  // Present for live numbers: whole finished UTC days, compared with the same number of days before.
+  window?: {
+    from: string; to: string; previousFrom: string; previousTo: string; days: number;
+    change: { value: number; previous: number; changePct: number | null };
+    todaySoFar: { date: string; count: number };
+  };
   message: string;
   total: number | null;
   paying: number | null;

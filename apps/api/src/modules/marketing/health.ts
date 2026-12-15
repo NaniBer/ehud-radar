@@ -128,7 +128,7 @@ export function computeHealth(input: {
     measures.push({
       key: 'signups_channel', label: 'Sign-ups from this channel',
       score: null,
-      detail: signups.status === 'not_connected' ? 'Sign-up sources are not connected yet' : `${from} sign-ups from this channel's tracked links (not scored)`,
+      detail: signups.status === 'not_connected' || signups.sources.length === 0 ? 'Sign-up sources are not connected yet' : `${from} sign-ups from this channel's tracked links (not scored)`,
     });
   }
 
