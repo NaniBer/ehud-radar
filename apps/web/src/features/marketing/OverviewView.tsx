@@ -53,6 +53,18 @@ function SubscribersCard({ signups }: { signups: SignupsReport }) {
   }
   const demo = signups.status === 'demo';
   const live = signups.window;
+  if (live && signups.allTime) {
+    return <section className="mk-card" aria-labelledby="subscribers-heading">
+      <h2 id="subscribers-heading">Total sign-ups</h2>
+      <p className="mk-big-number">{formatNumber(signups.allTime.total)}</p>
+      <p className="mk-detail">Accounts created since {formatDay(signups.allTime.since)}.</p>
+      <dl className="mk-stats">
+        <div><dt>Last {live.days} days</dt><dd>{formatNumber(signups.total)}</dd><dd className="mk-detail">{describeChange(live.change, `the ${live.days} days before`)}</dd></div>
+        <div><dt>Today so far</dt><dd>{formatNumber(live.todaySoFar.count)}</dd><dd className="mk-detail">still counting</dd></div>
+      </dl>
+      {signups.stale && <p className="mk-demo-note" role="status">The sign-ups service could not be reached. These are the last numbers it gave.</p>}
+    </section>;
+  }
   if (live) {
     return <section className="mk-card" aria-labelledby="subscribers-heading">
       <h2 id="subscribers-heading">Sign-ups, last {live.days} days</h2>

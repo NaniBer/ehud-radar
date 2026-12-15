@@ -415,6 +415,7 @@ test('usage is not connected by default, validates the day range, and passes the
 test('live sign-ups show as connected without payment, country or source details, and the overview survives a failing service', async () => {
   const live: SignupsProvider = { async report() {
     return { status: 'connected', message: '', total: 60, paying: null, ethiopia: null, international: null, sources: [],
+      allTime: { total: 4074, since: '2025-12-17', through: '2026-12-07', monthly: [{ month: '2025-12', count: 30 }] },
       daily: [{ date: '2026-12-07', count: 2 }], window: { from: '2026-11-08', to: '2026-12-07', previousFrom: '2026-10-09', previousTo: '2026-11-07', days: 30,
         change: { value: 60, previous: 40, changePct: 50 }, todaySoFar: { date: '2026-12-08', count: 1 } } };
   } };
@@ -424,6 +425,7 @@ test('live sign-ups show as connected without payment, country or source details
     const overview = (await app.call('/marketing/overview')).data;
     assert.equal(overview.signups.status, 'connected');
     assert.equal(overview.signups.total, 60);
+    assert.equal(overview.signups.allTime.total, 4074);
     const tags = overview.health.measures.find((measure: { key: string }) => measure.key === 'signup_tags');
     assert.equal(tags.score, null, 'no source details means this measure is not scored');
     const youtube = (await app.call('/marketing/overview?channel=youtube')).data.health.measures.find((measure: { key: string }) => measure.key === 'signups_channel');

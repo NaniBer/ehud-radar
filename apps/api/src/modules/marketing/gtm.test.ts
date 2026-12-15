@@ -6,7 +6,8 @@ const KEY = 'gtm_secret_value';
 const metric = (value: number, previous: number, change_pct: number | null) => ({ value, previous, change_pct });
 
 // Answers shaped like the real service. `signups` for one day returns that day; for a range, a summary and one entry per day.
-function fakeService(options: { status?: number; body?: unknown } = {}) {
+function fakeService(options: { status?: number; body?: unknown; launch?: string } = {}) {
+  const launch = options.launch ?? '2025-12-17';
   const calls: { url: string; auth: string | null }[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = String(input); calls.push({ url, auth: new Headers(init?.headers).get('authorization') });
@@ -16,9 +17,11 @@ function fakeService(options: { status?: number; body?: unknown } = {}) {
     const days: string[] = []; for (let d = from!; d <= to!; d = addUtcDays(d, 1)) days.push(d);
     const previousTo = addUtcDays(from!, -1), previousFrom = addUtcDays(from!, -days.length);
     const base = { from, to, previous_from: previousFrom, previous_to: previousTo, includes_partial_day: false };
+    // Two sign-ups a day from the launch date on, none before it.
+    const count = (date: string) => date >= launch ? 2 : 0;
     if (path === 'signups') return new Response(JSON.stringify({ status: 'success', data: { ...base, report: 'signups',
-      summary: { signups: metric(days.length * 2, days.length, 100) },
-      days: days.map((date) => ({ date, partial: false, signups: metric(2, 1, 100) })) } }));
+      summary: { signups: metric(days.reduce((sum, date) => sum + count(date), 0), days.length, 100) },
+      days: days.map((date) => ({ date, partial: false, signups: metric(count(date), 1, 100) })) } }));
     return new Response(JSON.stringify({ status: 'success', data: { ...base, report: 'usage',
       summary: { active_users: metric(9, 8, 12.5), generations: metric(53, 223, -76.2), credits_used: metric(38125, 114134, -66.6),
         actions_by_type: { chat_message: metric(21, 40, -47.5), image_generation: metric(38, 100, -62), video_generation: metric(11, 50, -78) } },
@@ -77,7 +80,8 @@ test('the signups report covers 30 finished UTC days, adds today so far, and doe
   assert.equal(report.daily.length, 30);
   assert.equal(report.paying, null); assert.equal(report.ethiopia, null); assert.equal(report.international, null);
   assert.deepEqual(report.sources, []);
-  assert.equal(calls.length, 2);
+  assert.ok(report.allTime, 'the history is added');
+  assert.equal(calls.filter((call) => /from=2026-11-15&to=2026-12-14|from=2026-12-15&to=2026-12-15/.test(call.url)).length, 2);
 });
 
 test('when the service fails the last good sign-ups are kept and marked old; with none saved the report says error', async () => {
@@ -107,4 +111,33 @@ test('usage report asks for finished days only and falls back to the last good c
   const broken = createGtmUsage(createGtmClient({ apiKey: KEY, fetcher: fakeService({ status: 401 }).fetcher }), { now });
   assert.deepEqual(await broken.report(7), { status: 'error', message: 'The sign-ups and usage service did not accept the API key.' });
   assert.equal((await createNotConnectedUsage().report(7)).status, 'not_connected');
+});
+
+test('the all-time total adds up every finished day since the first sign-up, with a month-by-month history', async () => {
+  const { fetcher, calls } = fakeService({ launch: '2025-12-17' });
+  const report = await createGtmSignups(createGtmClient({ apiKey: KEY, fetcher }), { now }).report();
+  const days = (Date.UTC(2026, 11, 14) - Date.UTC(2025, 11, 17)) / 86_400_000 + 1;
+  assert.equal(report.allTime?.total, days * 2);
+  assert.equal(report.allTime?.since, '2025-12-17');
+  assert.equal(report.allTime?.through, '2026-12-14', 'today is not counted because it is still growing');
+  assert.deepEqual(report.allTime?.monthly[0], { month: '2025-12', count: 30 });
+  assert.deepEqual(report.allTime?.monthly.at(-1), { month: '2026-12', count: 28 });
+  assert.equal(report.allTime?.monthly.reduce((sum, row) => sum + row.count, 0), report.allTime?.total);
+  // One busy year, then one quiet year to prove nothing came before. No endless walking back.
+  assert.ok(calls.length <= 5, `expected few calls, made ${calls.length}`);
+  assert.ok(calls.every((call) => !/from=(19|200[0-9]|2019)/.test(call.url)), 'never asks for dates before the service starts');
+});
+
+test('a quiet history gives a zero total, and a failing history never breaks the 30-day numbers', async () => {
+  const none = await createGtmSignups(createGtmClient({ apiKey: KEY, fetcher: fakeService({ launch: '2030-01-01' }).fetcher }), { now }).report();
+  assert.equal(none.allTime?.total, 0);
+  const healthy = fakeService().fetcher;
+  const longRangesFail: typeof fetch = async (input, init) => {
+    const [, from, to] = /from=([\d-]+)&to=([\d-]+)/.exec(String(input))!;
+    return (Date.parse(to!) - Date.parse(from!)) / 86_400_000 > 100 ? new Response('{}', { status: 500 }) : healthy(input, init);
+  };
+  const report = await createGtmSignups(createGtmClient({ apiKey: KEY, fetcher: longRangesFail }), { now }).report();
+  assert.equal(report.status, 'connected');
+  assert.equal(report.total, 60);
+  assert.equal(report.allTime, undefined);
 });

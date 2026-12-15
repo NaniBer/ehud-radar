@@ -106,6 +106,31 @@ export function addUtcDays(day: string, days: number) {
   return utcDay(value);
 }
 
+// The service answers at most 366 days at a time and nothing before 2020, so history is read one year at a time,
+// newest first, and stops once a year starts quiet. Whole finished days only, so a day still growing is never counted.
+const SERVICE_START = '2020-01-01';
+export async function readSignupHistory(client: GtmClient, through: string) {
+  const days: { date: string; count: number }[] = [];
+  let end = through;
+  for (let year = 0; year < 8; year += 1) {
+    let start = addUtcDays(end, -364);
+    if (start < SERVICE_START) start = SERVICE_START;
+    const data = await client.signups(start, end);
+    days.unshift(...data.days.map((day) => ({ date: day.date, count: day.metric.value })));
+    const startedBusy = data.days.slice(0, 14).some((day) => day.metric.value > 0);
+    if (!startedBusy || start === SERVICE_START) break;
+    end = addUtcDays(start, -1);
+  }
+  const first = days.find((day) => day.count > 0);
+  if (!first) return { total: 0, since: through, through, monthly: [] };
+  const months = new Map<string, number>();
+  for (const day of days) if (day.date >= first.date) months.set(day.date.slice(0, 7), (months.get(day.date.slice(0, 7)) ?? 0) + day.count);
+  return {
+    total: [...months.values()].reduce((sum, count) => sum + count, 0), since: first.date, through,
+    monthly: [...months.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, count]) => ({ month, count })),
+  };
+}
+
 export function createGtmSignups(client: GtmClient, options: { days?: number; now?: () => Date } = {}): SignupsProvider {
   const days = options.days ?? 30;
   let lastGood: SignupsReport | null = null;
@@ -115,12 +140,17 @@ export function createGtmSignups(client: GtmClient, options: { days?: number; no
       const to = addUtcDays(today, -1);
       const from = addUtcDays(to, -(days - 1));
       try {
-        const [finished, now] = await Promise.all([client.signups(from, to), client.signups(today, today)]);
+        const [finished, now, allTime] = await Promise.all([
+          client.signups(from, to), client.signups(today, today),
+          // The history is a bonus: if it fails, the 30-day numbers still show.
+          readSignupHistory(client, to).catch(() => undefined),
+        ]);
         const report: SignupsReport = {
           status: 'connected', message: '',
           total: finished.summary.value,
           // The feed has no payment, country or source details yet.
           paying: null, ethiopia: null, international: null, sources: [],
+          ...(allTime ? { allTime } : {}),
           daily: finished.days.map((day) => ({ date: day.date, count: day.metric.value })),
           window: {
             from: finished.from, to: finished.to, previousFrom: finished.previousFrom, previousTo: finished.previousTo, days,

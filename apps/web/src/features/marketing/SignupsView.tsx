@@ -36,8 +36,10 @@ function Connected({ report }: { report: SignupsReport }) {
   const total = report.total ?? 0;
   const payingShare = report.paying !== null && total > 0 ? Math.round((report.paying / total) * 100) : null;
   // Live numbers cover whole finished days, so "yesterday" is the last day and today is shown separately as still counting.
+  const all = report.allTime;
   const glance: [string, string | null, string?][] = live ? [
-    [`Sign-ups, last ${live.days} days`, formatNumber(total), describeChange(live.change, `the ${live.days} days before`)],
+    ...(all ? [[`Total sign-ups since ${formatDay(all.since)}`, formatNumber(all.total), 'accounts created; team sub-accounts are not counted'] as [string, string, string]] : []),
+    [`Last ${live.days} days`, formatNumber(total), describeChange(live.change, `the ${live.days} days before`)],
     ['Today so far', formatNumber(live.todaySoFar.count), 'still counting, so not compared'],
     ['Yesterday', daily.at(-1) ? formatNumber(daily.at(-1)!.count) : null],
     ['7-day average', average === null ? null : formatNumber(average)],
@@ -76,6 +78,8 @@ function Connected({ report }: { report: SignupsReport }) {
       {live && <p className="mk-detail">The last 14 finished days.</p>}
     </section>
 
+    {all && all.monthly.length > 0 && <MonthlySignups all={all} />}
+
     <section className="mk-card" aria-labelledby="sources-heading">
       <div className="mk-card-title"><h2 id="sources-heading">Sign-ups by source</h2>{demo && <DemoChip />}</div>
       {report.sources.length ? <div className="mk-table-scroll" tabIndex={0} role="region" aria-label="Sign-ups by source"><table className="mk-table">
@@ -96,6 +100,26 @@ function Connected({ report }: { report: SignupsReport }) {
       {!live && <p className="mk-detail">"No source tag" counts people who signed up without a tracked link, for example by typing the address. It shows how much is still invisible.</p>}
     </section>
   </div>;
+}
+
+const monthName = (month: string) => new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`));
+
+function MonthlySignups({ all }: { all: NonNullable<SignupsReport['allTime']> }) {
+  const max = Math.max(1, ...all.monthly.map((row) => row.count));
+  const lastMonth = all.through.slice(0, 7);
+  return <section className="mk-card" aria-labelledby="monthly-heading">
+    <div className="mk-card-title"><h2 id="monthly-heading">Sign-ups by month</h2></div>
+    <div className="mk-table-scroll" tabIndex={0} role="region" aria-label="Sign-ups by month"><table className="mk-table">
+      <thead><tr><th scope="col">Month</th><th scope="col" className="mk-num">Sign-ups</th><th scope="col">Share of the busiest month</th></tr></thead>
+      <tbody>{[...all.monthly].reverse().map((row) => <tr key={row.month}>
+        <td>{monthName(row.month)}{row.month === lastMonth && <span className="mk-detail"> (to {formatDay(all.through)})</span>}{row.month === all.since.slice(0, 7) && <span className="mk-detail"> (from {formatDay(all.since)})</span>}</td>
+        <td className="mk-num">{formatNumber(row.count)}</td>
+        <td><div className="mk-share"><div className="mk-bar" role="img" aria-label={`${formatNumber(row.count)} sign-ups`}><span style={{ width: `${Math.max(1, Math.round((row.count / max) * 100))}%` }} /></div></div></td>
+      </tr>)}</tbody>
+      <tfoot><tr><th scope="row">Total</th><td className="mk-num">{formatNumber(all.total)}</td><td /></tr></tfoot>
+    </table></div>
+    <p className="mk-detail">Whole finished days only, so today is not included. The feed shows no sign-ups before {formatDay(all.since)}.</p>
+  </section>;
 }
 
 const periods = [7, 30, 90] as const;

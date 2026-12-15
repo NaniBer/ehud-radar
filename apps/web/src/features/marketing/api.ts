@@ -23,6 +23,8 @@ export type SignupsReport = {
   status: 'connected' | 'demo' | 'not_connected' | 'error'; message: string;
   // Set when the live service could not be reached and these are the last numbers it gave.
   stale?: string;
+  // Everything since the first sign-up in the feed, added up from whole finished days. Missing if the history could not be loaded.
+  allTime?: { total: number; since: string; through: string; monthly: { month: string; count: number }[] };
   // Present for live numbers: whole finished UTC days, compared with the same number of days before.
   window?: { from: string; to: string; previousFrom: string; previousTo: string; days: number; change: Change; todaySoFar: { date: string; count: number } };
   total: number | null; paying: number | null; ethiopia: number | null; international: number | null;
