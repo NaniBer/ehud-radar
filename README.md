@@ -150,7 +150,7 @@ Radar opens on **Overview**. The navigation has Overview, Social, Sign-ups, Emai
 
 - **Overview**: total subscribers, Campaign health with a channel picker, followers against target, posts in the next 7 days, and upcoming emails.
 - **Social**: planned and published posts (add, edit, results, tracked link), weekly follower counts (saving a count again for the same day replaces it), and **Buffer analytics**: reach, reactions and engagement per network, best posts, and what works best.
-- **Sign-ups**: real sign-ups for the last 30 finished days with the change against the 30 days before, today so far, and a **Product usage** section (people active, generations, credits, and a split by action).
+- **Sign-ups**: the total since the first sign-up in the feed, a month-by-month history, the last 30 finished days with the change against the 30 days before, today so far, and a **Product usage** section (people active, generations, credits, and a split by action).
 - **Email planner**: sends, drafts and results. Radar does not send email; copy the draft into your email tool.
 
 The database seeds the 26 November 2026 follower baselines and targets, the 11 planned December posts and the four planned emails. Seeding never duplicates or overwrites rows.
