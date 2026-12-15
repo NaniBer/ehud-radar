@@ -18,8 +18,13 @@ export type PostStatus = 'planned' | 'posted';
 export type EmailStatus = 'idea' | 'planned' | 'sent';
 
 export type Measure = { key: 'followers' | 'posts' | 'emails' | 'signup_tags' | 'signups_channel'; label: string; score: number | null; detail: string };
+export type Change = { value: number; previous: number; changePct: number | null };
 export type SignupsReport = {
-  status: 'connected' | 'demo' | 'not_connected'; message: string;
+  status: 'connected' | 'demo' | 'not_connected' | 'error'; message: string;
+  // Set when the live service could not be reached and these are the last numbers it gave.
+  stale?: string;
+  // Present for live numbers: whole finished UTC days, compared with the same number of days before.
+  window?: { from: string; to: string; previousFrom: string; previousTo: string; days: number; change: Change; todaySoFar: { date: string; count: number } };
   total: number | null; paying: number | null; ethiopia: number | null; international: number | null;
   daily: { date: string; count: number }[];
   sources: { name: string; where: string; platform: Platform | 'email' | 'none'; count: number }[];
@@ -52,6 +57,47 @@ export type Email = {
 };
 export type EmailFields = Omit<Email, 'id' | 'version'>;
 export type FollowerCount = { id: string; platform: Platform; countedOn: string; followers: number };
+
+export type BufferTotals = {
+  posts: number; reach: number; impressions: number; views: number; reactions: number; comments: number; shares: number; saves: number;
+  follows: number; medianReach: number | null; medianEngagementRate: number | null; postsWithoutReach: number;
+};
+export type BufferLast30 = { posts: number; reactions: number; comments: number; engagementRate: number | null; reach: number | null;
+  impressions: number | null; views: number | null; shares: number | null; updatedAt: string | null };
+export type BufferPostSummary = { id: string; channel: string; service: string; sentAt: string; excerpt: string; link: string | null; format: string;
+  reach: number; views: number; reactions: number; comments: number; shares: number; saves: number; engagementRate: number | null };
+export type BufferSlice = { label: string; posts: number; medianReach: number | null; medianEngagementRate: number | null };
+export type BufferBreakdown = {
+  monthly: { month: string; posts: number; reach: number; reactions: number; shares: number }[];
+  topPosts: BufferPostSummary[]; recentPosts: BufferPostSummary[];
+  byWeekday: BufferSlice[]; byHour: BufferSlice[]; byLanguage: BufferSlice[]; byFormat: BufferSlice[]; byLength: BufferSlice[];
+};
+export type BufferReport =
+  | { status: 'not_connected'; message: string }
+  | { status: 'error'; message: string }
+  | {
+    status: 'connected'; fetchedAt: string; stale?: { reason: string }; organization: string; coveredFrom: string | null; coveredTo: string | null;
+    channels: { id: string; name: string; service: string; totals: BufferTotals; last30: BufferLast30 | null }[];
+    totals: BufferTotals; last30: BufferLast30 | null;
+    breakdowns: Record<string, BufferBreakdown>;
+    concentration: { service: string; topShare: number; topCount: number; posts: number }[];
+    notes: string[];
+  };
+export type BufferHistoryRow = {
+  takenOn: string; posts: number; reach: number; reactions: number; comments: number; shares: number;
+  medianReach: number | null; medianEngagementRate: number | null;
+  last30: { posts: number; reactions: number; comments: number; engagementRate: number | null } | null;
+};
+
+export type UsageDay = { date: string; partial: boolean; activeUsers: Change; generations: Change; creditsUsed: Change; actionsByType: Record<string, number> };
+export type UsageReport =
+  | { status: 'not_connected'; message: string }
+  | { status: 'error'; message: string }
+  | {
+    status: 'connected'; stale?: string; windowDays: number; from: string; to: string; previousFrom: string; previousTo: string; includesPartialDay: boolean;
+    summary: { activeUsers: Change; generations: Change; creditsUsed: Change; actionsByType: (Change & { action: string })[] };
+    days: UsageDay[];
+  };
 
 export class MarketingError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -109,6 +155,12 @@ export function formatDay(value: string) {
     .format(new Date(`${value}T00:00:00Z`));
 }
 export function formatNumber(value: number) { return value.toLocaleString('en-US'); }
+// Plain words rather than colour, so it reads the same for everyone and in a printout.
+export function describeChange(change: Change, against: string) {
+  if (change.changePct === null) return `no earlier number to compare (${against}: ${formatNumber(change.previous)})`;
+  if (change.changePct === 0) return `unchanged on ${against} (${formatNumber(change.previous)})`;
+  return `${change.changePct > 0 ? 'up' : 'down'} ${Math.abs(change.changePct).toLocaleString('en-US', { maximumFractionDigits: 1 })}% on ${against} (${formatNumber(change.previous)})`;
+}
 export function platformLabel(value: string) { return platforms.find((item) => item.value === value)?.label ?? value; }
 export function addDays(value: string, days: number) {
   const date = new Date(`${value}T00:00:00Z`);

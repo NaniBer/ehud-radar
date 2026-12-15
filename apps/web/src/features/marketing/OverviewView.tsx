@@ -4,7 +4,7 @@ import {
   type Channel, type Email, type Overview, type Post, type SignupsReport,
 } from './api';
 import { DemoChip, ProgressBar } from './shared';
-import { marketingRequest, MarketingError } from './api';
+import { marketingRequest, MarketingError, describeChange } from './api';
 
 const statusLabels = { on_track: 'On track', watch: 'Watch', behind: 'Behind' } as const;
 const emailStatusLabels = { idea: 'Idea', planned: 'Planned', sent: 'Sent' } as const;
@@ -37,14 +37,31 @@ export function OverviewView({ csrfToken, onSessionExpired }: { csrfToken: strin
 }
 
 function SubscribersCard({ signups }: { signups: SignupsReport }) {
+  if (signups.status === 'error') {
+    return <section className="mk-card" aria-labelledby="subscribers-heading">
+      <h2 id="subscribers-heading">Sign-ups</h2>
+      <p className="mk-big-text">Could not load</p>
+      <p className="error-message" role="alert">{signups.message}</p>
+    </section>;
+  }
   if (signups.status === 'not_connected' || signups.total === null) {
     return <section className="mk-card" aria-labelledby="subscribers-heading">
       <h2 id="subscribers-heading">Total subscribers</h2>
       <p className="mk-big-text">Not connected yet</p>
-      <p className="mk-muted">Radar shows subscriber numbers once the tech team connects sign-ups. Until then nothing is estimated here.</p>
+      <p className="mk-muted">Radar shows subscriber numbers once the sign-ups service is connected. Until then nothing is estimated here.</p>
     </section>;
   }
   const demo = signups.status === 'demo';
+  const live = signups.window;
+  if (live) {
+    return <section className="mk-card" aria-labelledby="subscribers-heading">
+      <h2 id="subscribers-heading">Sign-ups, last {live.days} days</h2>
+      <p className="mk-big-number">{formatNumber(signups.total)}</p>
+      <p className="mk-detail">{describeChange(live.change, `the ${live.days} days before`)}</p>
+      <dl className="mk-stats"><div><dt>Today so far</dt><dd>{formatNumber(live.todaySoFar.count)}</dd><dd className="mk-detail">still counting</dd></div></dl>
+      {signups.stale && <p className="mk-demo-note" role="status">The sign-ups service could not be reached. These are the last numbers it gave.</p>}
+    </section>;
+  }
   const today = signups.daily.at(-1)?.count;
   const stats: [string, number | null | undefined][] = [
     ['Paying', signups.paying], ['In Ethiopia', signups.ethiopia], ['International', signups.international], ['New today', today],

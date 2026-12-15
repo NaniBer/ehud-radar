@@ -17,6 +17,9 @@ const environment = z.object({
   SEARCH_PROVIDER: z.enum(['serper','tavily']).default('serper'),
   OPENROUTER_API_KEY: z.preprocess(value => value === '' ? undefined : value, z.string().trim().min(1).max(500).optional()),
   OPENROUTER_MODEL: z.enum(['openrouter/free']).default('openrouter/free'),
+  BUFFER_API_KEY: z.preprocess(value => value === '' ? undefined : value, z.string().trim().min(1).max(500).optional()),
+  GTM_API_KEY: z.preprocess(value => value === '' ? undefined : value, z.string().trim().min(1).max(500).optional()),
+  GTM_API_URL: z.preprocess(value => value === '' ? undefined : value, z.string().url().default('https://api.ehudai.com/api/v1/gtm')),
   // Marketing sign-up numbers: 'demo' shows clearly labelled invented numbers for prototypes only.
   MARKETING_SIGNUPS: z.enum(['off', 'demo']).default('off'),
   DEMO_LOGIN_PASSWORD: z.preprocess(value => value === '' ? undefined : value,
@@ -49,5 +52,8 @@ export function readConfig() {
     openRouterModel: env.OPENROUTER_MODEL,
     demoPassword: env.DEMO_LOGIN_PASSWORD,
     marketingSignups: env.MARKETING_SIGNUPS,
+    bufferApiKey: env.BUFFER_API_KEY,
+    gtmApiKey: env.GTM_API_KEY,
+    gtmApiUrl: env.GTM_API_URL,
   };
 }

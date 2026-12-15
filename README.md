@@ -149,12 +149,21 @@ All routes require login. Writes also require the configured Origin and session 
 Radar opens on **Overview**. The navigation has Overview, Social, Sign-ups, Email planner, Prospects and Discovery (`/?view=overview|social|signups|email|prospects|discovery`). Older `/?prospect=…` links still open Prospects.
 
 - **Overview**: total subscribers, Campaign health with a channel picker, followers against target, posts in the next 7 days, and upcoming emails.
-- **Social**: planned and published posts (add, edit, results, tracked link) and weekly follower counts. Saving a count again for the same day replaces it.
-- **Sign-ups**: per-day numbers, an at-a-glance row and sign-ups by source, once connected.
+- **Social**: planned and published posts (add, edit, results, tracked link), weekly follower counts (saving a count again for the same day replaces it), and **Buffer analytics**: reach, reactions and engagement per network, best posts, and what works best.
+- **Sign-ups**: real sign-ups for the last 30 finished days with the change against the 30 days before, today so far, and a **Product usage** section (people active, generations, credits, and a split by action).
 - **Email planner**: sends, drafts and results. Radar does not send email; copy the draft into your email tool.
 
 The database seeds the 26 November 2026 follower baselines and targets, the 11 planned December posts and the four planned emails. Seeding never duplicates or overwrites rows.
 
-Sign-up numbers come from one swappable provider (`apps/api/src/modules/marketing/signups.ts`). `MARKETING_SIGNUPS=off` (the default) shows "Not connected yet". `MARKETING_SIGNUPS=demo` shows invented numbers for prototypes, labelled "Demo data" everywhere they appear. Never use demo in production.
+### Live data connections
+
+Both keys stay on the server, are sent only in an `Authorization` header, and are never shown in the browser or in error messages. Without a key the matching section says "Not connected" and nothing is estimated.
+
+- **Sign-ups and usage** (`GTM_API_KEY`, optional `GTM_API_URL`): read-only daily totals from Ehud's GTM data API, in `modules/marketing/gtm.ts`. Production (`https://api.ehudai.com/api/v1/gtm`) is the default. Staging (`https://dev-api.ehudai.com/api/v1/gtm`) needs its own key and returns test data only. Days are UTC days (03:00 to 03:00 Addis Ababa), totals use whole finished days, answers are cached for 5 minutes, and the service allows 20 requests a minute. The feed has no payment, country or source details yet; Radar shows "Not available yet" and never estimates them.
+- **Buffer analytics** (`BUFFER_API_KEY`): per-post and aggregate numbers from Buffer's GraphQL API, in `modules/marketing/buffer.ts`. The server saves one report per day in `buffer_report_snapshots` (on start and every 6 hours), so history survives Buffer's own limits and the Social tab still shows the last saved report if Buffer is down. Buffer's free plan only gives aggregate totals for 31 days, so longer views are computed from per-post numbers.
+
+Deploying: set `BUFFER_API_KEY` and `GTM_API_KEY` in the server's `.env` (`compose.yaml` passes them through) and restart the API before the frontend that uses it. The new database table is created automatically at startup.
+
+Sign-up numbers come from one swappable provider (`apps/api/src/modules/marketing/signups.ts`). `MARKETING_SIGNUPS=off` (the default) shows "Not connected yet"; a `GTM_API_KEY` takes priority over both settings. `MARKETING_SIGNUPS=demo` shows invented numbers for prototypes, labelled "Demo data" everywhere they appear. Never use demo in production.
 
 Campaign health is a proposal for the team to agree. Its baseline date, checkpoint date and gain, cut-offs, and minimum number of measures are named constants in `apps/api/src/modules/marketing/health.ts`. A score needs at least two measures with data. Missing follower counts are never scored as "behind".

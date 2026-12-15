@@ -9,13 +9,16 @@ import { migrateDatabase } from '../../db/database.js';
 import { checkpointShares, CHECKPOINT_GAIN, computeHealth, elapsedFraction, type ChannelTarget } from './health.js';
 import { createDemoSignups, createNotConnectedSignups, type SignupsProvider } from './signups.js';
 import { todayInAddisAbaba } from './marketing.js';
+import { createBufferAnalytics, type BufferAnalytics } from './buffer.js';
+import { createBufferStore } from './bufferStore.js';
+import type { UsageProvider } from './gtm.js';
 
 const environment = dotenv.parse(readFileSync(new URL('../../../../../.env', import.meta.url)));
 const connectionString = process.env.TEST_DATABASE_URL || environment.DATABASE_URL;
 const origin = 'http://127.0.0.1:5174';
 const today = '2026-12-08';
 
-async function fixture(options: { today?: string; signups?: SignupsProvider } = {}) {
+async function fixture(options: { today?: string; signups?: SignupsProvider; buffer?: BufferAnalytics; usage?: UsageProvider } = {}) {
   const schema = `marketing_test_${randomBytes(8).toString('hex')}`;
   const admin = new pg.Pool({ connectionString });
   await admin.query(`CREATE SCHEMA "${schema}"`);
@@ -24,7 +27,7 @@ async function fixture(options: { today?: string; signups?: SignupsProvider } = 
   const setupToken = randomBytes(32).toString('hex');
   const application = createApp({
     pool, schemaName: schema, origin, secret: randomBytes(32).toString('hex'), setupToken,
-    marketing: { today: () => options.today ?? today, signups: options.signups ?? createNotConnectedSignups() },
+    marketing: { today: () => options.today ?? today, signups: options.signups ?? createNotConnectedSignups(), buffer: options.buffer, usage: options.usage },
   });
   const server = application.app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
@@ -73,7 +76,7 @@ const emailBody = (overrides: Record<string, unknown> = {}) => ({
 test('all marketing routes require sign-in and writes require origin and CSRF', async () => {
   const app = await fixture();
   try {
-    for (const path of ['/marketing/overview', '/marketing/signups', '/marketing/followers', '/marketing/posts', '/marketing/emails']) {
+    for (const path of ['/marketing/overview', '/marketing/signups', '/marketing/buffer', '/marketing/usage', '/marketing/followers', '/marketing/posts', '/marketing/emails']) {
       assert.equal((await app.call(path)).status, 401, path);
     }
     assert.equal((await app.call('/marketing/posts', 'POST', postBody())).status, 401);
@@ -350,4 +353,90 @@ test('the Genna email no longer promises birr payment, and the four planned send
       assert.equal(row.sendDate, null, subject);
     }
   } finally { await app.close(); }
+});
+
+test('Buffer analytics say not connected by default and pass the provider report through when connected', async () => {
+  const offline = await fixture();
+  try {
+    await offline.signIn();
+    assert.equal((await offline.call('/marketing/buffer')).data.status, 'not_connected');
+  } finally { await offline.close(); }
+  const online = await fixture({ buffer: { async report() { return { status: 'error', message: 'Buffer did not accept the API key.' }; }, async refresh() { return { status: 'error', message: 'x' }; } } });
+  try {
+    await online.signIn();
+    assert.deepEqual((await online.call('/marketing/buffer')).data, { status: 'error', message: 'Buffer did not accept the API key.' });
+  } finally { await online.close(); }
+});
+
+test('Buffer reports are saved one per day and the history endpoint lists them newest first', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    assert.deepEqual((await app.call('/marketing/buffer/history')).data, { history: [] });
+    const buffer = createBufferAnalytics({
+      apiKey: 'k', store: createBufferStore(app.pool),
+      fetcher: async (_url, init) => {
+        const query = (JSON.parse(String(init?.body)) as { query: string }).query;
+        const data = query.includes('account') ? { account: { organizations: [{ id: 'o', name: 'Org' }] } }
+          : query.includes('channels(') ? { channels: [{ id: 'c1', name: 'studio', service: 'instagram' }] }
+          : query.includes('aggregatedPostMetrics') ? { aggregatedPostMetrics: { metrics: [{ type: 'postCount', value: 1 }], metricsUpdatedAt: null } }
+          : { posts: { edges: [{ node: { id: 'p', channelId: 'c1', channelService: 'instagram', text: 'Hi', sentAt: '2026-12-01T08:00:00.000Z', externalLink: null, metricsUpdatedAt: null, metrics: [{ type: 'reach', value: 70 }] } }], pageInfo: { hasNextPage: false, endCursor: null } } };
+        return new Response(JSON.stringify({ data }));
+      },
+    });
+    await buffer.refresh();
+    await buffer.refresh(); // Same day: replaces the row instead of adding a second one.
+    const history = (await app.call('/marketing/buffer/history')).data.history;
+    assert.equal(history.length, 1);
+    assert.equal(history[0].posts, 1);
+    assert.equal(history[0].reach, 70);
+    assert.match(history[0].takenOn, /^\d{4}-\d{2}-\d{2}$/);
+  } finally { await app.close(); }
+});
+
+test('usage is not connected by default, validates the day range, and passes the provider report through', async () => {
+  const offline = await fixture();
+  try {
+    await offline.signIn();
+    assert.equal((await offline.call('/marketing/usage')).data.status, 'not_connected');
+    assert.equal((await offline.call('/marketing/usage?days=500')).status, 400);
+    assert.equal((await offline.call('/marketing/usage?days=7&extra=1')).status, 400);
+  } finally { await offline.close(); }
+  const asked: number[] = [];
+  const online = await fixture({ usage: { async report(days) { asked.push(days); return { status: 'error', message: 'x' }; } } });
+  try {
+    await online.signIn();
+    await online.call('/marketing/usage');
+    await online.call('/marketing/usage?days=90');
+    assert.deepEqual(asked, [30, 90], 'defaults to 30 days');
+  } finally { await online.close(); }
+});
+
+test('live sign-ups show as connected without payment, country or source details, and the overview survives a failing service', async () => {
+  const live: SignupsProvider = { async report() {
+    return { status: 'connected', message: '', total: 60, paying: null, ethiopia: null, international: null, sources: [],
+      daily: [{ date: '2026-12-07', count: 2 }], window: { from: '2026-11-08', to: '2026-12-07', previousFrom: '2026-10-09', previousTo: '2026-11-07', days: 30,
+        change: { value: 60, previous: 40, changePct: 50 }, todaySoFar: { date: '2026-12-08', count: 1 } } };
+  } };
+  const app = await fixture({ signups: live });
+  try {
+    await app.signIn();
+    const overview = (await app.call('/marketing/overview')).data;
+    assert.equal(overview.signups.status, 'connected');
+    assert.equal(overview.signups.total, 60);
+    const tags = overview.health.measures.find((measure: { key: string }) => measure.key === 'signup_tags');
+    assert.equal(tags.score, null, 'no source details means this measure is not scored');
+    const youtube = (await app.call('/marketing/overview?channel=youtube')).data.health.measures.find((measure: { key: string }) => measure.key === 'signups_channel');
+    assert.match(youtube.detail, /not connected yet/);
+  } finally { await app.close(); }
+  const failing: SignupsProvider = { async report() {
+    return { status: 'error', message: 'The sign-ups and usage service had a problem. Try again later.', total: null, paying: null, ethiopia: null, international: null, daily: [], sources: [] };
+  } };
+  const down = await fixture({ signups: failing });
+  try {
+    await down.signIn();
+    const result = await down.call('/marketing/overview');
+    assert.equal(result.status, 200);
+    assert.equal(result.data.signups.status, 'error');
+  } finally { await down.close(); }
 });

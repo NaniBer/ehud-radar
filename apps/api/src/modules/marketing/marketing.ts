@@ -4,9 +4,12 @@ import type { Pool } from 'pg';
 import { protectWrite, requireAccount, type AuthOptions } from '../auth/auth.js';
 import { BASELINE_DATE, checkpointShares, computeHealth, type ChannelFilter } from './health.js';
 import { createNotConnectedSignups, signupChannels, type SignupChannel, type SignupsProvider } from './signups.js';
+import { createNotConnectedBuffer, type BufferAnalytics } from './buffer.js';
+import { createNotConnectedUsage, type UsageProvider } from './gtm.js';
+import { readBufferHistory } from './bufferStore.js';
 import { contentTypes, keyDates, postLanguages, readinessItems } from './plan.js';
 
-export type MarketingOptions = AuthOptions & { marketing?: { today?: () => string; signups?: SignupsProvider } };
+export type MarketingOptions = AuthOptions & { marketing?: { today?: () => string; signups?: SignupsProvider; buffer?: BufferAnalytics; usage?: UsageProvider } };
 
 // "Today" is the calendar date in Addis Ababa, where the team works.
 export function todayInAddisAbaba() {
@@ -125,6 +128,8 @@ async function staleOrMissing(pool: Pool, response: Response, table: 'marketing_
 export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
   const router = Router();
   const signups = marketing?.signups ?? createNotConnectedSignups();
+  const buffer = marketing?.buffer ?? createNotConnectedBuffer();
+  const usage = marketing?.usage ?? createNotConnectedUsage();
   const todayFor = () => marketing?.today?.() ?? todayInAddisAbaba();
   router.use(requireAccount);
   router.param('id', (request, response, next, value) => {
@@ -189,6 +194,20 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
   router.get('/signups', async (_request, response) => {
     const asOf = todayFor();
     response.json({ asOf, signups: await signups.report(asOf) });
+  });
+
+  router.get('/usage', async (request, response) => {
+    const parsed = z.object({ days: z.enum(['7', '30', '90']).default('30') }).strict().safeParse(request.query);
+    if (!parsed.success) return invalid(response, parsed.error);
+    response.json(await usage.report(Number(parsed.data.days)));
+  });
+
+  router.get('/buffer', async (_request, response) => {
+    response.json(await buffer.report());
+  });
+
+  router.get('/buffer/history', async (_request, response) => {
+    response.json({ history: await readBufferHistory(pool) });
   });
 
   router.get('/followers', async (_request, response) => {

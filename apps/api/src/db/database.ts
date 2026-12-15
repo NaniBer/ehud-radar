@@ -121,6 +121,11 @@ export async function migrateDatabase(pool: Pool) {
       baseline INTEGER CHECK (baseline IS NULL OR baseline >= 0),
       target INTEGER CHECK (target IS NULL OR target >= 0)
     );
+    CREATE TABLE IF NOT EXISTS buffer_report_snapshots (
+      taken_on DATE PRIMARY KEY,
+      fetched_at TIMESTAMPTZ NOT NULL,
+      report JSONB NOT NULL CHECK (jsonb_typeof(report) = 'object')
+    );
     CREATE TABLE IF NOT EXISTS marketing_follower_counts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       platform TEXT NOT NULL REFERENCES marketing_targets(platform),
