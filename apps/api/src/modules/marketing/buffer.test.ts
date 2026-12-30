@@ -145,3 +145,25 @@ test('a failing store never hides fresh numbers', async () => {
   const report = await createBufferAnalytics({ apiKey: 'k', fetcher: fakeBuffer().fetcher, store }).report();
   assert.equal(report.status, 'connected');
 });
+
+test('reconstruct builds one report per past Addis Ababa day from the posts sent by then', async () => {
+  const sent = [
+    { id: 'a', sentAt: '2026-12-23T08:00:00.000Z', reach: 100 },
+    { id: 'b', sentAt: '2026-12-24T20:00:00.000Z', reach: 50 },   // 23:00 on 24 Dec in Addis
+    { id: 'c', sentAt: '2026-12-24T21:30:00.000Z', reach: 25 },   // 00:30 on 25 Dec in Addis
+    { id: 'd', sentAt: '2026-12-26T08:00:00.000Z', reach: 10 },
+  ];
+  const fetcher: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { query: string };
+    const reply = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200 });
+    if (body.query.includes('account')) return reply({ account: { organizations: [{ id: 'o1', name: 'Org' }] } });
+    if (body.query.includes('channels(')) return reply({ channels });
+    return reply({ posts: { edges: sent.map((entry) => ({ node: { id: entry.id, channelId: 'c1', channelService: 'instagram', text: 'Hi', sentAt: entry.sentAt,
+      externalLink: 'https://www.instagram.com/reel/a/', metricsUpdatedAt: null, metrics: [{ type: 'reach', value: entry.reach }] } })), pageInfo: { hasNextPage: false, endCursor: null } } });
+  };
+  const days = await createBufferAnalytics({ apiKey: 'test-key', fetcher }).reconstruct!(['2026-12-24', '2026-12-25', '2026-12-26']);
+  assert.deepEqual(days.map((entry) => [entry.day, entry.report.totals.posts, entry.report.totals.reach]), [['2026-12-24', 2, 150], ['2026-12-25', 3, 175], ['2026-12-26', 4, 185]]);
+  assert.equal(days[0]!.report.last30, null, 'the last-30-days block cannot be rebuilt, so it is left empty');
+  assert.equal(days[0]!.report.fetchedAt, '2026-12-24T20:59:59.000Z');
+  assert.match(days[0]!.report.notes[0]!, /Rebuilt afterwards as an estimate/);
+});

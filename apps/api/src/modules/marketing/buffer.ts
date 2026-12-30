@@ -47,7 +47,11 @@ export type BufferStore = {
   failed?(reason: string): Promise<void>;
 };
 // report() serves saved or cached numbers when they are fresh. refresh() always asks Buffer and saves the result.
-export type BufferAnalytics = { report(): Promise<BufferReport>; refresh(): Promise<BufferReport> };
+export type BufferAnalytics = {
+  report(): Promise<BufferReport>; refresh(): Promise<BufferReport>;
+  // Rebuilds past days from the posts Buffer holds now. Estimates only: each post carries today's numbers, not that day's.
+  reconstruct?(days: string[]): Promise<{ day: string; report: Extract<BufferReport, { status: 'connected' }> }[]>;
+};
 
 export function createNotConnectedBuffer(): BufferAnalytics {
   const report = async (): Promise<BufferReport> => ({ status: 'not_connected', message: 'Buffer is not connected yet. Add BUFFER_API_KEY to the server settings.' });
@@ -226,28 +230,37 @@ export function createBufferAnalytics(options: {
     } catch { return null; }
   }
 
+  type Loaded = { error: string } | { organization: { id: string; name: string }; channels: BufferChannel[]; posts: BufferPost[] };
+  async function loadPosts(): Promise<Loaded> {
+    const account = await call<{ account: { organizations: { id: string; name: string }[] } }>(
+      'query { account { organizations { id name } } }', {});
+    const organization = account.account.organizations[0];
+    if (!organization) return { error: 'This Buffer key has no organization.' };
+    const channelData = await call<{ channels: BufferChannel[] }>(
+      'query($org: OrganizationId!) { channels(input: { organizationId: $org }) { id name service } }', { org: organization.id });
+    const posts: BufferPost[] = [];
+    let after: string | null = null;
+    while (posts.length < maxPosts) {
+      const page: { posts: { edges: { node: { id: string; channelId: string; channelService: string; text: string | null; sentAt: string | null;
+        externalLink: string | null; metricsUpdatedAt: string | null; metrics: { type: string; value: number }[] | null } }[];
+        pageInfo: { hasNextPage: boolean; endCursor: string | null } } } = await call(POSTS_QUERY, { org: organization.id, after });
+      for (const { node } of page.posts.edges) {
+        if (!node.sentAt) continue;
+        posts.push({ id: node.id, channelId: node.channelId, service: node.channelService, text: node.text ?? '', sentAt: node.sentAt,
+          link: node.externalLink, metrics: metricMap(node.metrics ?? []), metricsUpdatedAt: node.metricsUpdatedAt });
+      }
+      if (!page.posts.pageInfo.hasNextPage || !page.posts.pageInfo.endCursor) break;
+      after = page.posts.pageInfo.endCursor;
+    }
+    return { organization, channels: channelData.channels, posts };
+  }
+
   async function build(): Promise<BufferReport> {
     try {
-      const account = await call<{ account: { organizations: { id: string; name: string }[] } }>(
-        'query { account { organizations { id name } } }', {});
-      const organization = account.account.organizations[0];
-      if (!organization) return { status: 'error', message: 'This Buffer key has no organization.' };
-      const channelData = await call<{ channels: BufferChannel[] }>(
-        'query($org: OrganizationId!) { channels(input: { organizationId: $org }) { id name service } }', { org: organization.id });
-      const posts: BufferPost[] = [];
-      let after: string | null = null;
-      while (posts.length < maxPosts) {
-        const page: { posts: { edges: { node: { id: string; channelId: string; channelService: string; text: string | null; sentAt: string | null;
-          externalLink: string | null; metricsUpdatedAt: string | null; metrics: { type: string; value: number }[] | null } }[];
-          pageInfo: { hasNextPage: boolean; endCursor: string | null } } } = await call(POSTS_QUERY, { org: organization.id, after });
-        for (const { node } of page.posts.edges) {
-          if (!node.sentAt) continue;
-          posts.push({ id: node.id, channelId: node.channelId, service: node.channelService, text: node.text ?? '', sentAt: node.sentAt,
-            link: node.externalLink, metrics: metricMap(node.metrics ?? []), metricsUpdatedAt: node.metricsUpdatedAt });
-        }
-        if (!page.posts.pageInfo.hasNextPage || !page.posts.pageInfo.endCursor) break;
-        after = page.posts.pageInfo.endCursor;
-      }
+      const loaded = await loadPosts();
+      if ('error' in loaded) return { status: 'error', message: loaded.error };
+      const { organization, posts } = loaded;
+      const channelData = { channels: loaded.channels };
       const analysis = analyze(posts, channelData.channels);
       const [overall, ...each] = await Promise.all([
         last30(organization.id, null), ...channelData.channels.map((channel) => last30(organization.id, [channel.id])),
@@ -290,8 +303,29 @@ export function createBufferAnalytics(options: {
     return inflight;
   }
 
+  // One report per past Addis Ababa day: the posts sent by the end of that day, measured with the numbers Buffer shows now.
+  async function reconstruct(days: string[]) {
+    const loaded = await loadPosts();
+    if ('error' in loaded) throw new Error(loaded.error);
+    return days.map((day) => {
+      const endOfDay = new Date(`${day}T23:59:59+03:00`).toISOString();
+      const upTo = loaded.posts.filter((post) => post.sentAt <= endOfDay);
+      const analysis = analyze(upTo, loaded.channels);
+      const sentDays = upTo.map((post) => post.sentAt).sort();
+      const report: Extract<BufferReport, { status: 'connected' }> = {
+        status: 'connected', fetchedAt: endOfDay, organization: loaded.organization.name,
+        coveredFrom: sentDays[0] ?? null, coveredTo: sentDays.at(-1) ?? null,
+        channels: analysis.perChannel.map((channel) => ({ id: channel.id, name: channel.name, service: channel.service, totals: channel.totals, last30: null })),
+        totals: analysis.totals, last30: null, breakdowns: analysis.breakdowns, concentration: analysis.concentration,
+        notes: [`Rebuilt afterwards as an estimate: posts sent by the end of ${day}, with the numbers Buffer shows now, not the numbers it showed that day.`],
+      };
+      return { day, report };
+    });
+  }
+
   return {
     refresh,
+    reconstruct,
     async report() {
       if (cached && Date.now() - cached.at < cacheMs) return cached.report;
       // After a restart the memory cache is empty, but a recent saved report is just as good.
