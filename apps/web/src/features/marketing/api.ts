@@ -86,7 +86,7 @@ export type BufferReport =
     notes: string[];
   };
 export type BufferHistoryRow = {
-  takenOn: string; posts: number; reach: number; reactions: number; comments: number; shares: number;
+  takenOn: string; source: 'live' | 'rebuilt'; posts: number; reach: number; reactions: number; comments: number; shares: number;
   medianReach: number | null; medianEngagementRate: number | null;
   last30: { posts: number; reactions: number; comments: number; engagementRate: number | null } | null;
 };

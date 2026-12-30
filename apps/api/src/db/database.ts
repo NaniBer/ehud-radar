@@ -233,6 +233,10 @@ async function upgradeMarketing(pool: Pool) {
     ALTER TABLE marketing_targets ADD CONSTRAINT marketing_targets_platform_check CHECK (platform IN ${postPlatformValues});
     ALTER TABLE marketing_posts DROP CONSTRAINT IF EXISTS marketing_posts_platform_check;
     ALTER TABLE marketing_posts ADD CONSTRAINT marketing_posts_platform_check CHECK (platform IN ${postPlatformValues});
+    ALTER TABLE buffer_report_snapshots ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'live';
+    ALTER TABLE buffer_report_snapshots DROP CONSTRAINT IF EXISTS buffer_report_snapshots_source_check;
+    ALTER TABLE buffer_report_snapshots ADD CONSTRAINT buffer_report_snapshots_source_check CHECK (source IN ('live', 'rebuilt'));
+    ALTER TABLE buffer_report_snapshots ADD COLUMN IF NOT EXISTS rebuilt_at TIMESTAMPTZ;
     ALTER TABLE marketing_posts ADD COLUMN IF NOT EXISTS content_type TEXT
       CHECK (content_type IS NULL OR content_type IN ('Getting ready','The work','The people','How it''s made','Your turn'));
     ALTER TABLE marketing_posts ADD COLUMN IF NOT EXISTS language TEXT

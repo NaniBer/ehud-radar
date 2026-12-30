@@ -35,7 +35,7 @@ export const SNAPSHOT_OVERDUE_HOURS = 30;
 
 export async function snapshotStatus(pool: Pool, now = new Date()) {
   const result = await pool.query<{ taken_on: string; fetched_at: Date }>(
-    `SELECT TO_CHAR(taken_on, 'YYYY-MM-DD') AS taken_on, fetched_at FROM buffer_report_snapshots ORDER BY fetched_at DESC LIMIT 1`);
+    `SELECT TO_CHAR(taken_on, 'YYYY-MM-DD') AS taken_on, fetched_at FROM buffer_report_snapshots WHERE source = 'live' ORDER BY fetched_at DESC LIMIT 1`);
   const row = result.rows[0];
   if (!row) return { takenOn: null, fetchedAt: null, hoursAgo: null, overdue: true };
   const hoursAgo = Math.round((now.getTime() - new Date(row.fetched_at).getTime()) / 360_000) / 10;

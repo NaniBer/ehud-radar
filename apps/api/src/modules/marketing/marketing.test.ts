@@ -10,7 +10,7 @@ import { checkpointShares, CHECKPOINT_GAIN, computeHealth, elapsedFraction, type
 import { createDemoSignups, createNotConnectedSignups, type SignupsProvider } from './signups.js';
 import { todayInAddisAbaba } from './marketing.js';
 import { createBufferAnalytics, type BufferAnalytics } from './buffer.js';
-import { createBufferStore } from './bufferStore.js';
+import { createBufferStore, saveRebuiltSnapshot } from './bufferStore.js';
 import type { UsageProvider } from './gtm.js';
 import { recordStart, startHeartbeat } from './monitor.js';
 
@@ -532,5 +532,37 @@ test('the heartbeat logs a database outage once the database answers again, and 
     const rows = (await app.pool.query("SELECT detail FROM radar_events WHERE kind = 'database_outage'")).rows;
     assert.equal(rows.length, 1, 'one outage, logged once');
     assert.match(rows[0].detail, /about 12 minutes/);
+  } finally { await app.close(); }
+});
+
+test('rebuilt snapshots are marked, never replace a real one, and are ignored as the latest report', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    const store = createBufferStore(app.pool);
+    const report = (fetchedAt: string, posts: number) => ({
+      status: 'connected' as const, fetchedAt, organization: 'Test', coveredFrom: null, coveredTo: null, channels: [],
+      totals: { posts, reach: posts * 10, impressions: 0, views: 0, reactions: 0, comments: 0, shares: 0, saves: 0, follows: 0, medianReach: null, medianEngagementRate: null, postsWithoutReach: 0 },
+      last30: null, breakdowns: {}, concentration: [], notes: [],
+    });
+    await store.save(report('2026-12-23T07:00:00.000Z', 100));
+    assert.equal(await saveRebuiltSnapshot(app.pool, report('2026-12-24T20:59:59.000Z', 110)), 'saved');
+    assert.equal(await saveRebuiltSnapshot(app.pool, report('2026-12-24T20:59:59.000Z', 999)), 'exists', 'a second rebuild of the same day changes nothing');
+    assert.equal(await saveRebuiltSnapshot(app.pool, report('2026-12-23T20:59:59.000Z', 999)), 'exists', 'a day with a real snapshot is never replaced');
+    const rows = (await app.pool.query("SELECT TO_CHAR(taken_on, 'YYYY-MM-DD') AS d, source, (report->'totals'->>'posts')::int AS posts FROM buffer_report_snapshots ORDER BY taken_on")).rows;
+    assert.deepEqual(rows, [{ d: '2026-12-23', source: 'live', posts: 100 }, { d: '2026-12-24', source: 'rebuilt', posts: 110 }]);
+    assert.equal((await store.latest())?.totals.posts, 100, 'the latest report is the newest real snapshot, not the rebuilt one');
+    const history = (await app.call('/marketing/buffer/history')).data.history;
+    assert.deepEqual(history.map((row: { takenOn: string; source: string }) => [row.takenOn, row.source]), [['2026-12-24', 'rebuilt'], ['2026-12-23', 'live']]);
+    const note = (await app.call('/marketing/events?kind=note')).data.events;
+    assert.equal(note.length, 1);
+    assert.equal(note[0].actor, 'rebuild-script');
+    // The overdue check looks only at real snapshots.
+    await app.pool.query("UPDATE buffer_report_snapshots SET fetched_at = NOW() - INTERVAL '40 hours' WHERE source = 'live'");
+    assert.equal((await app.call('/marketing/events')).data.snapshot.overdue, true);
+    // A real snapshot for a rebuilt day replaces it and turns it into a live row.
+    await store.save(report('2026-12-24T09:00:00.000Z', 120));
+    const replaced = (await app.pool.query("SELECT source, rebuilt_at FROM buffer_report_snapshots WHERE taken_on = '2026-12-24'")).rows[0];
+    assert.deepEqual(replaced, { source: 'live', rebuilt_at: null });
   } finally { await app.close(); }
 });

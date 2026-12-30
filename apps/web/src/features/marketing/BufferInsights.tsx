@@ -144,14 +144,14 @@ function SavedHistory({ onSessionExpired }: { onSessionExpired: () => void }) {
   const rows = resource.data?.history ?? [];
   return <>
     <h3>Saved history</h3>
-    <p className="mk-detail">The server saves these numbers every day, so you can see how they change over time even after Buffer forgets them.</p>
+    <p className="mk-detail">The server saves these numbers every day, so you can see how they change over time even after Buffer forgets them. A day marked "rebuilt estimate" was filled in afterwards from the posts Buffer holds now, so its numbers are not what Buffer showed that day.</p>
     {resource.error ? <p className="error-message" role="alert">{resource.error}</p>
       : !resource.data ? <p className="mk-muted" role="status">Loading saved history…</p>
       : rows.length === 0 ? <p className="mk-muted">Nothing saved yet. The first report is saved the first time Buffer numbers load.</p>
       : <div className="mk-table-scroll" tabIndex={0} role="region" aria-label="Saved Buffer history"><table className="mk-table">
         <thead><tr><th>Saved on</th><th className="mk-num">Posts so far</th><th className="mk-num">People reached</th><th className="mk-num">Reactions</th><th className="mk-num">Typical engagement</th><th className="mk-num">Posts, last 30 days</th></tr></thead>
         <tbody>{rows.slice(0, 30).map((row) => <tr key={row.takenOn}>
-          <td>{dayLabel(`${row.takenOn}T12:00:00Z`)}</td><td className="mk-num">{formatNumber(row.posts)}</td><td className="mk-num">{formatNumber(row.reach)}</td>
+          <td>{dayLabel(`${row.takenOn}T12:00:00Z`)}{row.source === 'rebuilt' && <span className="mk-detail"> (rebuilt estimate)</span>}</td><td className="mk-num">{formatNumber(row.posts)}</td><td className="mk-num">{formatNumber(row.reach)}</td>
           <td className="mk-num">{formatNumber(row.reactions)}</td><td className="mk-num">{percent(row.medianEngagementRate)}</td>
           <td className="mk-num">{row.last30 ? formatNumber(row.last30.posts) : 'n/a'}</td></tr>)}</tbody>
       </table></div>}
