@@ -177,3 +177,11 @@ export function safeHttpUrl(value: string) {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; }
   catch { return null; }
 }
+
+export type ActivityEvent = {
+  id: number; at: string; kind: string; subject: string; oldValue: string | null; newValue: string | null; actor: string; detail: string;
+};
+export type ActivityLogData = {
+  events: ActivityEvent[];
+  snapshot: { takenOn: string | null; fetchedAt: string | null; hoursAgo: number | null; overdue: boolean };
+};

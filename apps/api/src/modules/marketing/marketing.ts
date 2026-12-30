@@ -7,6 +7,7 @@ import { createNotConnectedSignups, signupChannels, type SignupChannel, type Sig
 import { createNotConnectedBuffer, type BufferAnalytics } from './buffer.js';
 import { createNotConnectedUsage, type UsageProvider } from './gtm.js';
 import { readBufferHistory } from './bufferStore.js';
+import { eventKinds, readEvents, snapshotStatus } from './events.js';
 import { contentTypes, keyDates, postLanguages, readinessItems } from './plan.js';
 
 export type MarketingOptions = AuthOptions & { marketing?: { today?: () => string; signups?: SignupsProvider; buffer?: BufferAnalytics; usage?: UsageProvider } };
@@ -208,6 +209,13 @@ export function createMarketing({ pool, origin, marketing }: MarketingOptions) {
 
   router.get('/buffer/history', async (_request, response) => {
     response.json({ history: await readBufferHistory(pool) });
+  });
+
+  // The activity log, newest first, with whether the daily Buffer snapshot is overdue.
+  router.get('/events', async (request, response) => {
+    const parsed = z.object({ kind: z.enum(eventKinds).optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).strict().safeParse(request.query);
+    if (!parsed.success) return invalid(response, parsed.error);
+    response.json({ events: await readEvents(pool, parsed.data), snapshot: await snapshotStatus(pool) });
   });
 
   router.get('/followers', async (_request, response) => {

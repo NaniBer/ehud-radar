@@ -43,6 +43,8 @@ export type Breakdown = { monthly: Month[]; topPosts: PostSummary[]; recentPosts
 export type BufferStore = {
   save(report: Extract<BufferReport, { status: 'connected' }>): Promise<void>;
   latest(): Promise<Extract<BufferReport, { status: 'connected' }> | null>;
+  // Optional: lets the activity log record a sync that did not produce a snapshot. The reason never contains the key.
+  failed?(reason: string): Promise<void>;
 };
 // report() serves saved or cached numbers when they are fresh. refresh() always asks Buffer and saves the result.
 export type BufferAnalytics = { report(): Promise<BufferReport>; refresh(): Promise<BufferReport> };
@@ -277,9 +279,10 @@ export function createBufferAnalytics(options: {
     inflight ??= build().then(async (report) => {
       if (report.status === 'connected') {
         cached = { at: Date.now(), report };
-        try { await options.store?.save(report); } catch { /* A failed save must not hide fresh numbers. */ }
+        try { await options.store?.save(report); } catch { await options.store?.failed?.('Buffer answered, but the snapshot could not be saved.').catch(() => undefined); }
         return report;
       }
+      await options.store?.failed?.(report.message).catch(() => undefined);
       // Buffer failed: show the last saved report instead of nothing, and say plainly that it is old.
       const saved = await options.store?.latest().catch(() => null);
       return saved ? { ...saved, stale: { reason: report.message } } : report;
