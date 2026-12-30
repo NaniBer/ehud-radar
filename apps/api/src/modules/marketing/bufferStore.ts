@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import type { BufferReport, BufferStore } from './buffer.js';
+import { recordEvent } from './events.js';
 
 type Connected = Extract<BufferReport, { status: 'connected' }>;
 
@@ -9,10 +10,17 @@ const addisDay = (iso: string) => new Intl.DateTimeFormat('en-CA', { timeZone: '
 export function createBufferStore(pool: Pool): BufferStore {
   return {
     async save(report) {
-      await pool.query(
+      const takenOn = addisDay(report.fetchedAt);
+      const result = await pool.query<{ inserted: boolean }>(
         `INSERT INTO buffer_report_snapshots (taken_on, fetched_at, report) VALUES ($1, $2, $3)
-         ON CONFLICT (taken_on) DO UPDATE SET fetched_at = EXCLUDED.fetched_at, report = EXCLUDED.report`,
-        [addisDay(report.fetchedAt), report.fetchedAt, JSON.stringify(report)]);
+         ON CONFLICT (taken_on) DO UPDATE SET fetched_at = EXCLUDED.fetched_at, report = EXCLUDED.report
+         RETURNING (xmax = 0) AS inserted`,
+        [takenOn, report.fetchedAt, JSON.stringify(report)]);
+      await recordEvent(pool, { kind: 'snapshot_saved', subject: takenOn,
+        detail: `${result.rows[0]?.inserted ? 'First snapshot of the day' : 'Replaced the earlier snapshot of the day'}: ${report.totals.posts} posts, reach ${report.totals.reach}.` });
+    },
+    async failed(reason) {
+      await recordEvent(pool, { kind: 'snapshot_failed', subject: addisDay(new Date().toISOString()), detail: reason });
     },
     async latest() {
       const result = await pool.query<{ report: Connected }>('SELECT report FROM buffer_report_snapshots ORDER BY taken_on DESC LIMIT 1');

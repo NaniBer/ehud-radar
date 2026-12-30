@@ -6,6 +6,7 @@ import {
 } from './api';
 import { SrOnly } from './shared';
 import { BufferInsights } from './BufferInsights';
+import { ActivityLog } from './ActivityLog';
 
 type Props = { csrfToken: string; onSessionExpired: () => void; onDirtyChange: (dirty: boolean) => void };
 
@@ -65,6 +66,8 @@ export function SocialView({ csrfToken, onSessionExpired, onDirtyChange }: Props
 
     <FollowerCountsForm overview={overview.data} loadError={overview.error} csrfToken={csrfToken}
       onSessionExpired={onSessionExpired} onDirtyChange={onDirtyChange} onSaved={(message) => { setNotice(message); overview.reload(); }} />
+
+    <ActivityLog onSessionExpired={onSessionExpired} />
   </section>;
 }
 

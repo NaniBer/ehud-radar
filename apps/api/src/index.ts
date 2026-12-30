@@ -3,6 +3,7 @@ import { readConfig } from './config.js';
 import { openDatabase, migrateDatabase } from './db/database.js';
 import { createGtmClient, createGtmSignups, createGtmUsage, createNotConnectedUsage } from './modules/marketing/gtm.js';
 import { createBufferStore } from './modules/marketing/bufferStore.js';
+import { recordStart, startHeartbeat } from './modules/marketing/monitor.js';
 import { createBufferAnalytics, createNotConnectedBuffer } from './modules/marketing/buffer.js';
 import { createDemoSignups, createNotConnectedSignups } from './modules/marketing/signups.js';
 
@@ -11,6 +12,8 @@ try {
   const pool = openDatabase(config.databaseUrl);
   pool.on('error', () => console.error('The database connection was interrupted.'));
   await migrateDatabase(pool);
+  await recordStart(pool);
+  startHeartbeat(pool);
   // Live numbers win over the demo and off settings. Without a key, sign-ups stay "not connected" and nothing is estimated.
   const gtm = config.gtmApiKey ? createGtmClient({ apiKey: config.gtmApiKey, baseUrl: config.gtmApiUrl }) : null;
   const signups = gtm ? createGtmSignups(gtm) : config.marketingSignups === 'demo' ? createDemoSignups() : createNotConnectedSignups();

@@ -21,6 +21,16 @@ export function createApp(options: DiscoveryOptions & OutreachOptions & Pick<Mar
     response.json({ status: 'ok', service: 'ehud-radar-api' });
   });
 
+  // Readiness: also asks the database, so an outside check can tell "running" from "running but cannot reach its database".
+  app.get('/api/health/db', async (_request, response) => {
+    try {
+      await options.pool.query('SELECT 1');
+      response.json({ status: 'ok', database: 'ok' });
+    } catch {
+      response.status(503).json({ status: 'error', database: 'unreachable' });
+    }
+  });
+
   app.use('/api', (_request, response, next) => {
     response.set('Cache-Control', 'no-store');
     next();

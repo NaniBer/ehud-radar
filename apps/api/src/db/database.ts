@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { readinessItems } from '../modules/marketing/plan.js';
 
 export function openDatabase(connectionString: string) {
-  return new pg.Pool({ connectionString, connectionTimeoutMillis: 5000, max: 10 });
+  return new pg.Pool({ connectionString, connectionTimeoutMillis: 5000, max: 10, application_name: 'radar-api' });
 }
 
 export async function migrateDatabase(pool: Pool) {
@@ -178,6 +178,50 @@ export async function migrateDatabase(pool: Pool) {
   `);
   await upgradeMarketing(pool);
   await seedMarketing(pool);
+  await upgradeActivityLog(pool);
+}
+
+// The activity log. The trigger records every follower count change with the old and new number and the connection that made it:
+// 'radar-api' for the Social tab, or the name of whatever else (for example psql) changed the table directly.
+async function upgradeActivityLog(pool: Pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radar_events (
+      id BIGSERIAL PRIMARY KEY,
+      at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      kind TEXT NOT NULL,
+      subject TEXT NOT NULL DEFAULT '',
+      old_value TEXT,
+      new_value TEXT,
+      actor TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS radar_events_at_idx ON radar_events (at DESC);
+    CREATE TABLE IF NOT EXISTS radar_heartbeat (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      beat_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE OR REPLACE FUNCTION radar_log_follower_change() RETURNS trigger LANGUAGE plpgsql AS $fn$
+    DECLARE who TEXT := COALESCE(NULLIF(current_setting('application_name', true), ''), session_user);
+    BEGIN
+      IF TG_OP = 'INSERT' THEN
+        INSERT INTO radar_events (kind, subject, new_value, actor)
+          VALUES ('follower_added', NEW.platform || ' ' || NEW.counted_on::text, NEW.followers::text, who);
+      ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.followers IS DISTINCT FROM OLD.followers THEN
+          INSERT INTO radar_events (kind, subject, old_value, new_value, actor)
+            VALUES ('follower_changed', NEW.platform || ' ' || NEW.counted_on::text, OLD.followers::text, NEW.followers::text, who);
+        END IF;
+      ELSE
+        INSERT INTO radar_events (kind, subject, old_value, actor)
+          VALUES ('follower_removed', OLD.platform || ' ' || OLD.counted_on::text, OLD.followers::text, who);
+      END IF;
+      RETURN NULL;
+    END
+    $fn$;
+    DROP TRIGGER IF EXISTS radar_follower_log ON marketing_follower_counts;
+    CREATE TRIGGER radar_follower_log AFTER INSERT OR UPDATE OR DELETE ON marketing_follower_counts
+      FOR EACH ROW EXECUTE FUNCTION radar_log_follower_change();
+  `);
 }
 
 // Brings an existing marketing schema up to date. Every statement is safe to run again.

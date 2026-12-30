@@ -12,6 +12,7 @@ import { todayInAddisAbaba } from './marketing.js';
 import { createBufferAnalytics, type BufferAnalytics } from './buffer.js';
 import { createBufferStore } from './bufferStore.js';
 import type { UsageProvider } from './gtm.js';
+import { recordStart, startHeartbeat } from './monitor.js';
 
 const environment = dotenv.parse(readFileSync(new URL('../../../../../.env', import.meta.url)));
 const connectionString = process.env.TEST_DATABASE_URL || environment.DATABASE_URL;
@@ -441,4 +442,95 @@ test('live sign-ups show as connected without payment, country or source details
     assert.equal(result.status, 200);
     assert.equal(result.data.signups.status, 'error');
   } finally { await down.close(); }
+});
+
+test('the activity log records follower changes with the old and new number and who made them', async () => {
+  const app = await fixture();
+  try {
+    await app.signIn();
+    await app.call('/marketing/followers', 'PUT', { platform: 'instagram', countedOn: '2026-12-30', followers: 9542 });
+    await app.call('/marketing/followers', 'PUT', { platform: 'instagram', countedOn: '2026-12-30', followers: 9542 });
+    await app.call('/marketing/followers', 'PUT', { platform: 'instagram', countedOn: '2026-12-30', followers: 9600 });
+    const listed = await app.call('/marketing/events?kind=follower_changed');
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data.events.length, 1);
+    assert.deepEqual(
+      { kind: listed.data.events[0].kind, subject: listed.data.events[0].subject, oldValue: listed.data.events[0].oldValue, newValue: listed.data.events[0].newValue },
+      { kind: 'follower_changed', subject: 'instagram 2026-12-30', oldValue: '9542', newValue: '9600' });
+    const added = (await app.call('/marketing/events?kind=follower_added')).data.events;
+    assert.equal(added.filter((event: { subject: string }) => event.subject === 'instagram 2026-12-30').length, 1, 'saving the same number again adds nothing');
+    // A change made straight in the database is logged too, under the name of the connection that made it.
+    const direct = new pg.Pool({ connectionString, options: `-c search_path=${(await app.pool.query('SHOW search_path')).rows[0].search_path.split(',')[0]}`, application_name: 'psql' });
+    try { await direct.query("DELETE FROM marketing_follower_counts WHERE platform = 'instagram' AND counted_on = '2026-12-30'"); } finally { await direct.end(); }
+    const removed = (await app.call('/marketing/events?kind=follower_removed')).data.events;
+    assert.deepEqual([removed[0].oldValue, removed[0].actor], ['9600', 'psql']);
+    assert.equal((await app.call('/marketing/events?kind=nonsense')).status, 400);
+  } finally { await app.close(); }
+});
+
+test('the activity log records saved and failed Buffer snapshots and flags an overdue one', async () => {
+  const failing = createBufferAnalytics({ apiKey: 'test-key', fetcher: async () => new Response('{}', { status: 500 }) });
+  const app = await fixture({ buffer: failing });
+  try {
+    await app.signIn();
+    assert.equal((await app.call('/marketing/events')).data.snapshot.overdue, true, 'no snapshot at all counts as overdue');
+    const store = createBufferStore(app.pool);
+    const broken = createBufferAnalytics({ apiKey: 'test-key', store, fetcher: async () => new Response('{}', { status: 500 }) });
+    await broken.refresh();
+    const failed = (await app.call('/marketing/events?kind=snapshot_failed')).data.events;
+    assert.equal(failed.length, 1);
+    assert.match(failed[0].detail, /Buffer is not responding/);
+    assert.doesNotMatch(JSON.stringify(failed), /test-key/);
+    const report = {
+      status: 'connected' as const, fetchedAt: new Date().toISOString(), organization: 'Test', coveredFrom: null, coveredTo: null, channels: [],
+      totals: { posts: 3, reach: 120, impressions: 0, views: 0, reactions: 0, comments: 0, shares: 0, saves: 0, follows: 0, medianReach: null, medianEngagementRate: null, postsWithoutReach: 0 },
+      last30: null, breakdowns: {}, concentration: [], notes: [],
+    };
+    await store.save(report);
+    await store.save(report);
+    const saved = (await app.call('/marketing/events?kind=snapshot_saved')).data.events;
+    assert.equal(saved.length, 2);
+    assert.match(saved[1].detail, /First snapshot of the day: 3 posts, reach 120/);
+    assert.match(saved[0].detail, /Replaced the earlier snapshot/);
+    const status = (await app.call('/marketing/events')).data.snapshot;
+    assert.equal(status.overdue, false);
+    await app.pool.query("UPDATE buffer_report_snapshots SET fetched_at = NOW() - INTERVAL '31 hours'");
+    assert.equal((await app.call('/marketing/events')).data.snapshot.overdue, true);
+  } finally { await app.close(); }
+});
+
+test('the monitor logs a start, and an outage when the last heartbeat is old', async () => {
+  const app = await fixture();
+  try {
+    await recordStart(app.pool);
+    assert.equal((await app.pool.query("SELECT COUNT(*) FROM radar_events WHERE kind = 'api_started'")).rows[0].count, '1');
+    assert.equal((await app.pool.query("SELECT COUNT(*) FROM radar_events WHERE kind = 'outage'")).rows[0].count, '0', 'the first start has no earlier heartbeat');
+    await recordStart(app.pool);
+    assert.equal((await app.pool.query("SELECT COUNT(*) FROM radar_events WHERE kind = 'outage'")).rows[0].count, '0', 'a quick restart is not an outage');
+    await app.pool.query("UPDATE radar_heartbeat SET beat_at = NOW() - INTERVAL '20 minutes'");
+    await recordStart(app.pool);
+    const outage = (await app.pool.query("SELECT subject, detail FROM radar_events WHERE kind = 'outage'")).rows;
+    assert.equal(outage.length, 1);
+    assert.match(outage[0].detail, /about 20 minutes/);
+  } finally { await app.close(); }
+});
+
+test('the heartbeat logs a database outage once the database answers again, and health/db reports it', async () => {
+  const app = await fixture();
+  try {
+    let down = true;
+    const flaky = { query: (...args: Parameters<pg.Pool['query']>) => down ? Promise.reject(new Error('connection refused')) : app.pool.query(...args) } as unknown as pg.Pool;
+    let clock = new Date('2026-12-30T10:00:00Z');
+    const heartbeat = startHeartbeat(flaky, { intervalMs: 3_600_000, now: () => clock });
+    try {
+      await heartbeat.tick();
+      clock = new Date('2026-12-30T10:12:00Z');
+      down = false;
+      await heartbeat.tick();
+      await heartbeat.tick();
+    } finally { heartbeat.stop(); }
+    const rows = (await app.pool.query("SELECT detail FROM radar_events WHERE kind = 'database_outage'")).rows;
+    assert.equal(rows.length, 1, 'one outage, logged once');
+    assert.match(rows[0].detail, /about 12 minutes/);
+  } finally { await app.close(); }
 });
